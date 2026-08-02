@@ -1,0 +1,15 @@
+name: skyjo_engine
+description: >-
+  Pure Dart engine for the Skyjo advisor: deck model, belief-state tracking,
+  and PIMC decision search. Must never depend on Flutter.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.6

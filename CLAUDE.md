@@ -80,7 +80,9 @@ overkill. The chosen architecture instead:
 
 ## Coding conventions
 
-- Effective Dart style; use `flutter_lints`.
+- Effective Dart style. `skyjo_engine` uses `lints/recommended.yaml` (it's
+  Flutter-free by design, so it can't depend on `flutter_lints`); the app
+  uses `flutter_lints`.
 - `skyjo_engine` should be immutable/pure-function style where practical —
   it's the part of the codebase where correctness matters most, and it
   needs to be easy to unit test and to run headless in the calibration
