@@ -11,4 +11,7 @@ export 'src/card_multiset.dart';
 export 'src/deck.dart';
 export 'src/decision_engine.dart';
 export 'src/game_state.dart';
+export 'src/policy_weights.dart';
 export 'src/rollout_policy.dart';
+export 'src/round_simulation.dart';
+export 'src/self_play.dart';

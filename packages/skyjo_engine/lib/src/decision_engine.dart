@@ -1,9 +1,10 @@
-import 'dart:math';
+﻿import 'dart:math';
 
 import 'action.dart';
 import 'belief.dart';
 import 'game_state.dart';
 import 'rollout_policy.dart';
+import 'round_simulation.dart';
 
 /// What Monte Carlo determinization concluded about one candidate action.
 class ActionEvaluation {
@@ -75,7 +76,7 @@ class DecisionEngine {
   static const int _maxTurnsPerRollout = 400;
 
   DecisionEngine({
-    this.policy = const GreedyRolloutPolicy(),
+    this.policy = const WeightedRolloutPolicy(),
     this.samples = 300,
     Random? random,
   }) : _random = random ?? Random();
@@ -222,16 +223,25 @@ class DecisionEngine {
     required double meanUnknown,
     required Random random,
   }) {
-    final sim = _Sim(
+    final simulation = RoundSimulation.fromDeterminizedState(
       state: state,
-      world: world,
-      policy: policy,
-      meanUnknown: meanUnknown,
+      gridValues: world.gridValues,
+      drawPile: world.drawPile,
+      // Opponents are modelled as playing the same heuristic we roll out
+      // with; per-opponent profiles plug in here later.
+      policies: List.filled(state.grids.length, policy),
+      meanUnknownCard: meanUnknown,
       random: random,
     );
-    sim.applyAction(action);
-    sim.playOutRound(_maxTurnsPerRollout);
-    return sim.score(state.currentPlayerIndex);
+    simulation.applyAction(action);
+    simulation.playOut(maxTurns: _maxTurnsPerRollout);
+
+    final outcome = simulation.outcome();
+    final me = state.currentPlayerIndex;
+    return _Outcome(
+      outcome.scoreFor(me).toDouble(),
+      outcome.differentialFor(me).toDouble(),
+    );
   }
 }
 
@@ -250,247 +260,3 @@ class _Outcome {
   const _Outcome(this.ownScore, this.differential);
 }
 
-/// Mutable round simulator.
-///
-/// The public engine API is immutable, but rollouts are the hot path — a
-/// single decision runs tens of thousands of them — so this deliberately
-/// mutates flat per-player arrays instead of rebuilding immutable states.
-class _Sim {
-  final int playerCount;
-  final int cellCount;
-  final List<List<int>> values;
-  final List<List<bool>> revealed;
-  final List<List<bool>> removed;
-  final List<RolloutPlayerView> views;
-  final RolloutPolicy policy;
-  final Random random;
-
-  List<int> _drawPile;
-  int _drawIndex = 0;
-  late final List<int> _discarded;
-  int? _discardTop;
-  int? _closer;
-  int _currentPlayer;
-  final int? _drawnCard;
-
-  _Sim({
-    required PublicGameState state,
-    required _World world,
-    required this.policy,
-    required double meanUnknown,
-    required this.random,
-  }) : playerCount = state.grids.length,
-       cellCount = state.grids.first.cells.length,
-       values = [for (final row in world.gridValues) List<int>.of(row)],
-       revealed = [
-         for (final grid in state.grids)
-           [for (final cell in grid.cells) cell is! HiddenGridCell],
-       ],
-       removed = [
-         for (final grid in state.grids)
-           [for (final cell in grid.cells) cell is RemovedGridCell],
-       ],
-       views = [],
-       _drawPile = world.drawPile,
-       _currentPlayer = state.currentPlayerIndex,
-       _drawnCard = state.drawnCard {
-    _discarded = List<int>.of(state.discardPile);
-    _discardTop = state.discardPileTop;
-    for (var p = 0; p < playerCount; p++) {
-      views.add(
-        RolloutPlayerView(
-          values[p],
-          revealed[p],
-          removed[p],
-          meanUnknownCard: meanUnknown,
-        ),
-      );
-    }
-    // A player may already have gone out before this decision point.
-    for (var p = 0; p < playerCount; p++) {
-      if (_isOut(p)) {
-        _closer = p;
-        break;
-      }
-    }
-  }
-
-  /// Plays the candidate action for the advised player.
-  void applyAction(AdvisorAction action) {
-    final me = _currentPlayer;
-    switch (action) {
-      case DrawFromDeck():
-        final card = _drawCard();
-        if (card != null) {
-          _applyMove(
-            me,
-            card,
-            policy.choosePlacement(views[me], card, random, mustSwap: false),
-          );
-        }
-      case TakeDiscardAndSwap(:final cellIndex):
-        final card = _takeDiscardTop();
-        if (card != null) _swap(me, cellIndex, card);
-      case SwapDrawnCard(:final cellIndex):
-        // Already in hand: it must not be drawn from the pile again.
-        _swap(me, cellIndex, _requireDrawnCard());
-      case DiscardDrawnAndReveal(:final cellIndex):
-        _pushDiscard(_requireDrawnCard());
-        _reveal(me, cellIndex);
-    }
-    if (_closer == null && _isOut(me)) _closer = me;
-    _currentPlayer = (me + 1) % playerCount;
-  }
-
-  /// The card the advised player has already drawn and is holding.
-  int _requireDrawnCard() {
-    final card = _drawnCard;
-    if (card == null) {
-      throw StateError(
-        'This action assumes a card is already in hand, but '
-        'PublicGameState.drawnCard is null.',
-      );
-    }
-    return card;
-  }
-
-  /// Runs policy-driven turns until the round ends.
-  void playOutRound(int maxTurns) {
-    var turns = 0;
-    while (turns++ < maxTurns) {
-      if (_closer != null && _currentPlayer == _closer) break;
-      _takeTurn(_currentPlayer);
-      if (_closer == null && _isOut(_currentPlayer)) _closer = _currentPlayer;
-      _currentPlayer = (_currentPlayer + 1) % playerCount;
-      if (_closer != null && _currentPlayer == _closer) break;
-    }
-  }
-
-  void _takeTurn(int p) {
-    final view = views[p];
-    final top = _discardTop;
-    if (top != null && policy.shouldTakeDiscard(view, top, random)) {
-      final move = policy.choosePlacement(view, top, random, mustSwap: true);
-      _takeDiscardTop();
-      _applyMove(p, top, move);
-      return;
-    }
-    final card = _drawCard();
-    if (card == null) return;
-    _applyMove(
-      p,
-      card,
-      policy.choosePlacement(view, card, random, mustSwap: false),
-    );
-  }
-
-  void _applyMove(int p, int card, RolloutMove move) {
-    switch (move) {
-      case RolloutSwap(:final cellIndex):
-        _swap(p, cellIndex, card);
-      case RolloutDiscardAndReveal(:final cellIndex):
-        _pushDiscard(card);
-        _reveal(p, cellIndex);
-    }
-  }
-
-  void _swap(int p, int cellIndex, int card) {
-    final displaced = values[p][cellIndex];
-    values[p][cellIndex] = card;
-    revealed[p][cellIndex] = true;
-    _pushDiscard(displaced);
-    _checkColumn(p, cellIndex);
-  }
-
-  void _reveal(int p, int cellIndex) {
-    revealed[p][cellIndex] = true;
-    _checkColumn(p, cellIndex);
-  }
-
-  /// Applies the three-in-a-column rule to the column [cellIndex] sits in.
-  void _checkColumn(int p, int cellIndex) {
-    if (cellCount != kGridSize) return;
-    final column = columnOfCell(cellIndex);
-    final indices = columnCellIndices(column);
-    final first = values[p][indices.first];
-    for (final i in indices) {
-      if (!revealed[p][i] || removed[p][i] || values[p][i] != first) return;
-    }
-    for (final i in indices) {
-      removed[p][i] = true;
-      _pushDiscard(values[p][i]);
-    }
-  }
-
-  bool _isOut(int p) {
-    for (var i = 0; i < cellCount; i++) {
-      if (!revealed[p][i] && !removed[p][i]) return false;
-    }
-    return true;
-  }
-
-  int? _drawCard() {
-    if (_drawIndex >= _drawPile.length) {
-      // Draw pile exhausted: reshuffle the discards back under the top card.
-      final top = _discardTop;
-      final recycled = List<int>.of(_discarded);
-      if (top != null && recycled.isNotEmpty) recycled.removeLast();
-      if (recycled.isEmpty) return null;
-      recycled.shuffle(random);
-      _drawPile = recycled;
-      _drawIndex = 0;
-      _discarded
-        ..clear()
-        ..addAll(top != null ? [top] : const <int>[]);
-    }
-    return _drawPile[_drawIndex++];
-  }
-
-  int? _takeDiscardTop() {
-    final top = _discardTop;
-    if (top == null) return null;
-    if (_discarded.isNotEmpty) _discarded.removeLast();
-    _discardTop = _discarded.isEmpty ? null : _discarded.last;
-    return top;
-  }
-
-  void _pushDiscard(int card) {
-    _discarded.add(card);
-    _discardTop = card;
-  }
-
-  /// Final scores, including the round-closer doubling penalty.
-  _Outcome score(int me) {
-    final scores = List<int>.filled(playerCount, 0);
-    for (var p = 0; p < playerCount; p++) {
-      var sum = 0;
-      for (var i = 0; i < cellCount; i++) {
-        if (!removed[p][i]) sum += values[p][i];
-      }
-      scores[p] = sum;
-    }
-
-    final closer = _closer;
-    if (closer != null && scores[closer] > 0) {
-      var strictlyLowest = true;
-      for (var p = 0; p < playerCount; p++) {
-        if (p != closer && scores[p] <= scores[closer]) {
-          strictlyLowest = false;
-          break;
-        }
-      }
-      if (!strictlyLowest) scores[closer] *= 2;
-    }
-
-    var bestOpponent = 0x7fffffff;
-    for (var p = 0; p < playerCount; p++) {
-      if (p != me && scores[p] < bestOpponent) bestOpponent = scores[p];
-    }
-    if (playerCount == 1) bestOpponent = 0;
-
-    return _Outcome(
-      scores[me].toDouble(),
-      (scores[me] - bestOpponent).toDouble(),
-    );
-  }
-}
