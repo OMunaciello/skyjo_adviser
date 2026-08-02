@@ -5,4 +5,7 @@
 /// headless from tests and from `tools/calibration`.
 library;
 
+export 'src/belief.dart';
+export 'src/card_multiset.dart';
 export 'src/deck.dart';
+export 'src/game_state.dart';
