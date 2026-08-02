@@ -72,7 +72,13 @@ class BeliefState {
   static Iterable<int> _visibleCardValues(PublicGameState state) sync* {
     for (final grid in state.grids) {
       for (final cell in grid.cells) {
-        if (cell is RevealedGridCell) yield cell.value;
+        switch (cell) {
+          case HiddenGridCell():
+            break;
+          case RevealedGridCell(:final value):
+          case RemovedGridCell(:final value):
+            yield value;
+        }
       }
     }
     yield* state.discardPile;
