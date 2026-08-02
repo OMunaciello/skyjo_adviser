@@ -1,4 +1,4 @@
-package com.fuillaweishaupt.skyjo_advisor
+package com.github.afuillaweishaupt.skyjo_advisor
 
 import io.flutter.embedding.android.FlutterActivity
 
