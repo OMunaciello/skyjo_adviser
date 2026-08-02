@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 /// An immutable multiset of card values.
 ///
 /// Used both for tallying visible cards (grid reveals, discard history, the
@@ -39,6 +41,70 @@ class CardMultiset {
       for (var i = 0; i < entry.value; i++) entry.key,
   ];
 
+  /// The exact probability distribution over the sum of an unordered draw
+  /// of [count] cards taken without replacement from this multiset.
+  ///
+  /// Built via generating-function convolution across the distinct values:
+  /// choosing `j` copies of a value with `c` copies available contributes
+  /// `C(c, j)` combinations at sum `j * value`. Convolving that across
+  /// every distinct value and reading off the [count]-card slice gives the
+  /// exact marginal for a uniformly random [count]-card hand — the same
+  /// exchangeability argument used elsewhere in the engine for a single
+  /// hidden card, extended to a whole hand: under a uniformly random
+  /// assignment of this multiset to a fixed set of hidden positions, any
+  /// labeled subset of `count` positions has exactly this distribution,
+  /// regardless of how many other positions exist.
+  ///
+  /// Throws an [ArgumentError] if [count] is negative or exceeds [total].
+  Map<int, double> sumDistributionForDraw(int count) {
+    if (count < 0 || count > total) {
+      throw ArgumentError(
+        'Cannot draw $count cards from a multiset of $total.',
+      );
+    }
+    if (count == 0) return const {0: 1.0};
+
+    // dp[j] maps partial sum -> combination count, having chosen exactly j
+    // cards so far from the values processed up to this point.
+    var dp = List<Map<int, double>>.generate(
+      count + 1,
+      (_) => <int, double>{},
+    );
+    dp[0][0] = 1.0;
+
+    for (final value in distinctValues) {
+      final available = countOf(value);
+      final maxPick = min(available, count);
+      final next = List<Map<int, double>>.generate(
+        count + 1,
+        (_) => <int, double>{},
+      );
+      for (var chosen = 0; chosen <= count; chosen++) {
+        final entries = dp[chosen];
+        if (entries.isEmpty) continue;
+        for (var pick = 0; pick <= maxPick && chosen + pick <= count; pick++) {
+          final ways = _binomialCoefficient(available, pick);
+          if (ways == 0) continue;
+          final target = next[chosen + pick];
+          final shift = pick * value;
+          for (final entry in entries.entries) {
+            final sum = entry.key + shift;
+            target[sum] = (target[sum] ?? 0) + entry.value * ways;
+          }
+        }
+      }
+      dp = next;
+    }
+
+    // The total ways to choose `count` cards from `total` is always > 0
+    // here since count <= total was checked above.
+    final result = dp[count];
+    final totalWays = result.values.fold(0.0, (a, b) => a + b);
+    return {
+      for (final entry in result.entries) entry.key: entry.value / totalWays,
+    };
+  }
+
   @override
   bool operator ==(Object other) {
     if (other is! CardMultiset) return false;
@@ -60,4 +126,13 @@ class CardMultiset {
 
   @override
   String toString() => 'CardMultiset($_counts)';
+}
+
+double _binomialCoefficient(int n, int r) {
+  if (r < 0 || r > n) return 0;
+  var result = 1.0;
+  for (var i = 0; i < r; i++) {
+    result *= (n - i) / (i + 1);
+  }
+  return result;
 }
