@@ -88,6 +88,7 @@ class RoundSimulation {
     required this.random,
     int startPlayer = 0,
     this.drawnCard,
+    int? roundCloserIndex,
   }) : playerCount = gridValues.length,
        cellCount = gridValues.first.length,
        values = [for (final row in gridValues) List<int>.of(row)],
@@ -113,13 +114,50 @@ class RoundSimulation {
         ),
       );
     }
-    // A player may already have gone out before this point.
-    for (var p = 0; p < playerCount; p++) {
-      if (_isOut(p)) {
-        _closerIndex = p;
-        break;
+    _closerIndex = _resolveCloser(roundCloserIndex);
+  }
+
+  /// Works out who closed the round, if anyone has.
+  ///
+  /// Picking the lowest-indexed resolved player is wrong: during the final
+  /// lap another player can resolve their own grid on their last turn, and
+  /// only the true closer takes the doubling penalty. So an explicit
+  /// [declared] index wins, a single resolved grid is unambiguous, and
+  /// anything else is rejected rather than guessed.
+  int? _resolveCloser(int? declared) {
+    final resolved = [
+      for (var p = 0; p < playerCount; p++)
+        if (_isOut(p)) p,
+    ];
+
+    if (declared != null) {
+      if (declared < 0 || declared >= playerCount) {
+        throw ArgumentError.value(
+          declared,
+          'roundCloserIndex',
+          'must be a valid player index (0..${playerCount - 1})',
+        );
       }
+      if (!resolved.contains(declared)) {
+        throw ArgumentError.value(
+          declared,
+          'roundCloserIndex',
+          'player $declared is named as the round closer but their grid is '
+              'not fully resolved',
+        );
+      }
+      return declared;
     }
+
+    if (resolved.isEmpty) return null;
+    if (resolved.length == 1) return resolved.single;
+
+    throw ArgumentError(
+      'Players ${resolved.join(', ')} all have fully resolved grids, so who '
+      'closed the round cannot be inferred from the cards. Pass '
+      'roundCloserIndex (PublicGameState.roundCloserIndex) to say who went '
+      'out first — only that player takes the doubling penalty.',
+    );
   }
 
   /// Builds a simulation from a [PublicGameState] plus a determinized
@@ -148,6 +186,7 @@ class RoundSimulation {
     random: random,
     startPlayer: state.currentPlayerIndex,
     drawnCard: state.drawnCard,
+    roundCloserIndex: state.roundCloserIndex,
   );
 
   int get currentPlayer => _currentPlayer;
@@ -207,13 +246,27 @@ class RoundSimulation {
     var turns = 0;
     while (turns++ < maxTurns) {
       if (_closerIndex != null && _currentPlayer == _closerIndex) break;
-      _takeTurn(_currentPlayer);
-      if (_closerIndex == null && _isOut(_currentPlayer)) {
-        _closerIndex = _currentPlayer;
+      // A player who has already resolved their grid is done for the round
+      // and takes no further turns, even if the lap hasn't come back round
+      // to the closer yet.
+      if (!_isOut(_currentPlayer)) {
+        _takeTurn(_currentPlayer);
+        if (_closerIndex == null && _isOut(_currentPlayer)) {
+          _closerIndex = _currentPlayer;
+        }
       }
       _currentPlayer = (_currentPlayer + 1) % playerCount;
       if (_closerIndex != null && _currentPlayer == _closerIndex) break;
+      // Nobody has closed and nobody can act: stop rather than spin.
+      if (_closerIndex == null && _allOut()) break;
     }
+  }
+
+  bool _allOut() {
+    for (var p = 0; p < playerCount; p++) {
+      if (!_isOut(p)) return false;
+    }
+    return true;
   }
 
   void _takeTurn(int p) {
@@ -278,6 +331,33 @@ class RoundSimulation {
     }
   }
 
+  /// Applies the three-in-a-column rule across every column of player [p]'s
+  /// grid, as it stands with all cards face-up at the end of the round.
+  ///
+  /// Unlike [_checkColumn] this ignores the face-up flags: at scoring time
+  /// every remaining card has been turned over, so a column of three equal
+  /// values counts as removed even if part of it was face-down a moment
+  /// earlier.
+  void _applyColumnsOnFinalReveal(int p, List<bool> removedRow) {
+    if (cellCount != kGridSize) return;
+    final row = values[p];
+    for (var column = 0; column < kGridColumns; column++) {
+      final first = row[column];
+      var matches = true;
+      for (var r = 0; r < kGridRows; r++) {
+        final i = r * kGridColumns + column;
+        if (removedRow[i] || row[i] != first) {
+          matches = false;
+          break;
+        }
+      }
+      if (!matches) continue;
+      for (var r = 0; r < kGridRows; r++) {
+        removedRow[r * kGridColumns + column] = true;
+      }
+    }
+  }
+
   bool _isOut(int p) {
     for (var i = 0; i < cellCount; i++) {
       if (!revealed[p][i] && !removed[p][i]) return false;
@@ -317,12 +397,19 @@ class RoundSimulation {
 
   /// Final scores, including the round-closer doubling penalty: a closer who
   /// fails to finish strictly lowest has their positive score doubled.
+  ///
+  /// Every still-face-down card is turned up at the end of the round, which
+  /// can complete further three-in-a-column sets, so the column rule is
+  /// applied once more here before scoring. Computed against a local copy,
+  /// so this stays a pure read and can be called more than once.
   RoundOutcome outcome() {
+    final finalRemoved = [for (final row in removed) List<bool>.of(row)];
     final scores = List<int>.filled(playerCount, 0);
     for (var p = 0; p < playerCount; p++) {
+      _applyColumnsOnFinalReveal(p, finalRemoved[p]);
       var sum = 0;
       for (var i = 0; i < cellCount; i++) {
-        if (!removed[p][i]) sum += values[p][i];
+        if (!finalRemoved[p][i]) sum += values[p][i];
       }
       scores[p] = sum;
     }

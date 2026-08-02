@@ -22,6 +22,10 @@ class PlayerProfile {
   /// their grid, across [roundsObserved] logged rounds. `null` with no
   /// data.
   ///
+  /// Counts turns actually taken, so it covers the cells still face-down
+  /// after the deal, not all of them — a player who resolves roughly one
+  /// cell per turn scores about `kCellsToResolvePerRound`, not `kGridSize`.
+  ///
   /// Feeds [RuleBasedOpponentEstimator]'s "turns until likely round-end"
   /// pace estimate — the one place a profile currently changes the
   /// estimate. Card values are dealt randomly, so a profile can't inform

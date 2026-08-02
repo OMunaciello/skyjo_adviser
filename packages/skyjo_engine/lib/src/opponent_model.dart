@@ -21,6 +21,14 @@ import 'score_distribution.dart';
 /// a generic net average, not a claim about every single turn.
 const double kDefaultPaceCellsPerTurn = 1.0;
 
+/// How many cells a player has left to resolve after the opening deal.
+///
+/// [kInitialFaceUpCells] are already face-up before anyone takes a turn,
+/// so this — not [kGridSize] — is the number of cells a full round's worth
+/// of turns actually has to get through. Dividing by the wrong one is what
+/// makes a profiled pace inconsistent with [kDefaultPaceCellsPerTurn].
+const int kCellsToResolvePerRound = kGridSize - kInitialFaceUpCells;
+
 /// A rule-based estimate of one player's hidden state at the current point
 /// in the round.
 class OpponentEstimate {
@@ -154,14 +162,21 @@ class RuleBasedOpponentEstimator implements OpponentEstimator {
   }
 
   /// Cells this player resolves per turn, on average.
+  ///
+  /// A profile's [PlayerProfile.averageTurnsToClose] counts the turns spent
+  /// getting through [kCellsToResolvePerRound] cells, not all [kGridSize]
+  /// of them — the opening deal hands over the first [kInitialFaceUpCells]
+  /// for free. Dividing by [kGridSize] here would report a player who plays
+  /// at exactly [kDefaultPaceCellsPerTurn] as faster than the generic
+  /// default, and above the physical maximum of about one cell per turn.
   double _paceFor(PlayerProfile? profile) {
-    final averageTurns = profile?.averageTurnsToClose;
     if (profile == null || profile.roundsObserved == 0) {
       return kDefaultPaceCellsPerTurn;
     }
+    final averageTurns = profile.averageTurnsToClose;
     if (averageTurns == null || averageTurns <= 0) {
       return kDefaultPaceCellsPerTurn;
     }
-    return kGridSize / averageTurns;
+    return kCellsToResolvePerRound / averageTurns;
   }
 }

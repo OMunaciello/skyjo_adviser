@@ -155,7 +155,10 @@ void main() {
       // the immediate gain exactly.
       final state = PublicGameState(
         grids: [
-          gridOf([12, 9, 7, 4, -1, null, null, null, null, null, null, null]),
+          // Rows 0 and 1 are face-up with a different value in each column,
+          // so no column can complete when the last cards are turned over
+          // — that would perturb the exact per-point deltas asserted below.
+          gridOf([12, 9, 7, 4, -1, 0, 1, 2, null, null, null, null]),
           gridOf([0, 0, 1, 1, 2, 2, 3, 3, 5, 5, 6, 6]),
         ],
         discardPile: const [8],
@@ -193,7 +196,10 @@ void main() {
       // pool's mean — this is what pins the determinization to the belief.
       final state = PublicGameState(
         grids: [
-          gridOf([12, 9, 7, 4, -1, null, null, null, null, null, null, null]),
+          // Rows 0 and 1 are face-up with a different value in each column,
+          // so no column can complete when the last cards are turned over
+          // — that would perturb the exact per-point deltas asserted below.
+          gridOf([12, 9, 7, 4, -1, 0, 1, 2, null, null, null, null]),
           gridOf([0, 0, 1, 1, 2, 2, 3, 3, 5, 5, 6, 6]),
         ],
         discardPile: const [8],
@@ -209,7 +215,7 @@ void main() {
 
       final onSeven = byAction[const SwapDrawnCard(2)]!;
       final onFour = byAction[const SwapDrawnCard(3)]!;
-      final onFaceDown = byAction[const SwapDrawnCard(7)]!;
+      final onFaceDown = byAction[const SwapDrawnCard(8)]!;
 
       expect(onFaceDown, greaterThan(onSeven));
       expect(onFaceDown, lessThan(onFour));
@@ -233,6 +239,37 @@ void main() {
       final decision = engine.decide(state);
 
       expect(decision.bestAction, isA<DiscardDrawnAndReveal>());
+    });
+
+    test('propagates the declared round closer into the penalty', () {
+      // Player 2 closed; player 0 has since resolved on their final turn.
+      // The doubling penalty must land on player 2. With three resolved
+      // grids this is unknowable from the cards, so the state has to say.
+      PublicGameState stateWithCloser(int? closer) => PublicGameState(
+        grids: [
+          gridOf([0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]), // 12
+          gridOf([9, 8, 7, 6, null, null, null, null, null, null, null, null]),
+          gridOf([3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5]), // 48
+        ],
+        discardPile: const [11],
+        drawnCard: -2,
+        currentPlayerIndex: 1,
+        roundCloserIndex: closer,
+      );
+
+      final engine = DecisionEngine(samples: 30, random: Random(4));
+
+      // Ambiguous without a declared closer: refuse rather than guess.
+      expect(() => engine.decide(stateWithCloser(null)), throwsArgumentError);
+
+      final decision = engine.decide(stateWithCloser(2));
+
+      // Player 0 stays at 12 and player 2 doubles to 96, so the best
+      // opponent player 1 is measured against is 12, not 24.
+      final implied =
+          decision.best.expectedOwnScore -
+          decision.best.expectedScoreDifferential;
+      expect(implied, closeTo(12.0, 1e-9));
     });
 
     test('rejects grids that are not full 12-cell grids', () {

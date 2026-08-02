@@ -6,15 +6,17 @@ import 'game_state.dart';
 class CardDistribution {
   final Map<int, double> _probabilities;
 
-  const CardDistribution(Map<int, double> probabilities)
-    : _probabilities = probabilities;
+  /// Takes an unmodifiable copy, so a caller mutating the map afterwards
+  /// cannot mutate this value object.
+  CardDistribution(Map<int, double> probabilities)
+    : _probabilities = Map.unmodifiable(probabilities);
 
   /// Derives the distribution implied by [multiset]: each value's
   /// probability is its share of the multiset's total count. Empty if
   /// [multiset] is empty.
   factory CardDistribution.fromMultiset(CardMultiset multiset) {
     final total = multiset.total;
-    if (total == 0) return const CardDistribution({});
+    if (total == 0) return CardDistribution(const {});
     return CardDistribution({
       for (final value in multiset.distinctValues)
         value: multiset.countOf(value) / total,
@@ -22,8 +24,6 @@ class CardDistribution {
   }
 
   double probabilityOf(int value) => _probabilities[value] ?? 0.0;
-
-  Iterable<int> get supportedValues => _probabilities.keys;
 
   /// Sums to 1 for any non-empty distribution; 0 for the empty distribution.
   double get totalProbability =>
@@ -74,9 +74,12 @@ class BeliefState {
       for (final cell in grid.cells) {
         switch (cell) {
           case HiddenGridCell():
+          // Removed cards are counted via the discard pile, which is
+          // physically where they end up — see [RemovedGridCell]. Counting
+          // them here too would double-subtract them from the pool.
+          case RemovedGridCell():
             break;
           case RevealedGridCell(:final value):
-          case RemovedGridCell(:final value):
             yield value;
         }
       }
@@ -102,15 +105,25 @@ class BeliefState {
   /// Convenience wrapper around [hiddenCardPosterior] that also validates
   /// [cell] is actually hidden in [state].
   ///
-  /// Throws an [ArgumentError] if [cell] is already revealed.
+  /// Throws an [ArgumentError] if [cell]'s value is already public —
+  /// whether it is face-up or was removed by the three-in-a-column rule.
+  /// Both are known cards, so returning a posterior for either would be a
+  /// silently wrong answer rather than an estimate.
   CardDistribution posteriorForCell(CellRef cell, PublicGameState state) {
-    final gridCell = state.cellAt(cell);
-    if (gridCell is RevealedGridCell) {
-      throw ArgumentError(
-        'Cell $cell is already revealed (value ${gridCell.value}); there is '
-        'no posterior to compute for a known card.',
-      );
+    switch (state.cellAt(cell)) {
+      case RevealedGridCell(:final value):
+        throw ArgumentError(
+          'Cell $cell is already face-up (value $value); there is no '
+          'posterior to compute for a known card.',
+        );
+      case RemovedGridCell(:final value):
+        throw ArgumentError(
+          'Cell $cell was removed by the three-in-a-column rule (value '
+          '$value); its value is public, so there is no posterior to '
+          'compute for it.',
+        );
+      case HiddenGridCell():
+        return hiddenCardPosterior;
     }
-    return hiddenCardPosterior;
   }
 }

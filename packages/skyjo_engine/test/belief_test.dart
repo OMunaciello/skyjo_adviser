@@ -47,6 +47,28 @@ void main() {
       },
     );
 
+    test('counts removed cards once, via the discard pile they land on', () {
+      // Removed cards physically go to the discard pile, so that is where
+      // they are entered. The grid cells retain their value for display
+      // but must not be tallied again, or the pool loses six 9s instead of
+      // three and discardPileTop could not be represented at all.
+      final cells = List<GridCell>.filled(kGridSize, const HiddenGridCell());
+      for (final i in columnCellIndices(0)) {
+        cells[i] = const RemovedGridCell(9);
+      }
+      final state = PublicGameState(
+        grids: [PlayerGrid(cells: cells), PlayerGrid.allHidden()],
+        discardPile: const [9, 9, 9],
+      );
+
+      final belief = BeliefState.fromPublicGameState(state);
+
+      expect(belief.remainingCards.countOf(9), 7);
+      expect(belief.remainingCards.total, referenceDeckSize - 3);
+      // The removal really did leave a 9 on top of the pile.
+      expect(state.discardPileTop, 9);
+    });
+
     test(
       'throws if a value is observed more times than the reference deck contains',
       () {
@@ -150,6 +172,25 @@ void main() {
       ), state);
 
       expect(ownCell.probabilityOf(6), opponentCell.probabilityOf(6));
+    });
+
+    test('throws for a cell removed by the three-in-a-column rule', () {
+      // A removed card's value is public — everyone at the table saw it —
+      // so returning the generic hidden posterior would be a silently
+      // wrong answer rather than an estimate.
+      final cells = List<GridCell>.filled(kGridSize, const HiddenGridCell());
+      for (final i in columnCellIndices(0)) {
+        cells[i] = const RemovedGridCell(9);
+      }
+      final state = PublicGameState(
+        grids: [PlayerGrid(cells: cells), PlayerGrid.allHidden()],
+      );
+      final belief = BeliefState.fromPublicGameState(state);
+
+      expect(
+        () => belief.posteriorForCell((playerIndex: 0, cellIndex: 0), state),
+        throwsArgumentError,
+      );
     });
 
     test('throws for an already-revealed cell', () {

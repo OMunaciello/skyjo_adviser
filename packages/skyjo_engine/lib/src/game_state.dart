@@ -7,6 +7,9 @@ const int kGridColumns = 4;
 /// Number of cells in a full player grid.
 const int kGridSize = kGridRows * kGridColumns;
 
+/// How many cells each player turns face-up before the first turn.
+const int kInitialFaceUpCells = 2;
+
 /// The cell indices making up column [column], top to bottom.
 ///
 /// Cells are stored row-major, so column `c` is `c`, `c + kGridColumns`,
@@ -14,9 +17,6 @@ const int kGridSize = kGridRows * kGridColumns;
 List<int> columnCellIndices(int column) => [
   for (var row = 0; row < kGridRows; row++) row * kGridColumns + column,
 ];
-
-/// The column a cell index belongs to.
-int columnOfCell(int cellIndex) => cellIndex % kGridColumns;
 
 /// A single cell in a player's grid.
 sealed class GridCell {
@@ -40,10 +40,13 @@ final class RevealedGridCell extends GridCell {
 /// A cell discarded by the three-in-a-column rule: three equal face-up
 /// values in one column are removed from the grid and score nothing.
 ///
-/// The [value] is retained because those cards are still publicly known and
-/// must be subtracted from the belief pool. Physically they end up on the
-/// discard pile, but the belief tracker counts them here — so do *not* also
-/// list them in [PublicGameState.discardPile] or they'll be double-counted.
+/// The [value] is retained so the grid still reads back correctly, but the
+/// belief tracker does *not* count it here. Removed cards physically go to
+/// the discard pile, so list all three in [PublicGameState.discardPile] —
+/// that is where they are on the table, it keeps
+/// [PublicGameState.discardPileTop] correct (one of them really is the top
+/// card immediately after a removal), and it subtracts them from the belief
+/// pool exactly once.
 final class RemovedGridCell extends GridCell {
   final int value;
 
@@ -59,11 +62,6 @@ class PlayerGrid {
   /// A grid of [kGridSize] face-down cells, as dealt before any reveals.
   factory PlayerGrid.allHidden() =>
       PlayerGrid(cells: List.filled(kGridSize, const HiddenGridCell()));
-
-  /// True once every cell is face-up or removed — the condition that ends
-  /// the round.
-  bool get isFullyResolved =>
-      cells.every((cell) => cell is! HiddenGridCell);
 }
 
 /// Identifies a single cell within [PublicGameState.grids].
@@ -90,11 +88,23 @@ class PublicGameState {
   /// advisor is advising.
   final int currentPlayerIndex;
 
+  /// Index of the player who ended the round by being first to resolve
+  /// their whole grid, or `null` if nobody has yet.
+  ///
+  /// This cannot be inferred reliably once the final lap is under way: a
+  /// player taking their last turn can resolve their own grid too, leaving
+  /// two or more fully-resolved grids with no way to tell from the cards
+  /// alone who got there first. Since only the closer suffers the doubling
+  /// penalty, guessing wrong changes the scores materially — so record it
+  /// explicitly whenever a second grid fills up.
+  final int? roundCloserIndex;
+
   const PublicGameState({
     required this.grids,
     this.discardPile = const [],
     this.drawnCard,
     this.currentPlayerIndex = 0,
+    this.roundCloserIndex,
   });
 
   /// The current top of the discard pile, or `null` if it's empty.

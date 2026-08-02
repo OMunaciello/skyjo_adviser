@@ -188,8 +188,8 @@ void main() {
           ],
         );
         final belief = BeliefState.fromPublicGameState(state);
-        // Finishes a full 12-cell grid in 6 of their own turns on average
-        // => pace of 2 cells/turn.
+        // Gets through the 10 cells left after the deal in 6 of their own
+        // turns on average => pace of 10/6 cells per turn.
         const fastProfile = PlayerProfile(
           name: 'Fast',
           roundsObserved: 20,
@@ -203,8 +203,44 @@ void main() {
           profile: fastProfile,
         );
 
-        // 8 hidden cells / 2 cells-per-turn = 4.
-        expect(result.turnsUntilLikelyClose, 4.0);
+        // 8 hidden cells / (10/6) cells-per-turn = 4.8.
+        expect(result.turnsUntilLikelyClose, closeTo(4.8, 1e-9));
+      });
+
+      test('a profile at exactly the generic pace matches no profile', () {
+        // The scale of averageTurnsToClose has to line up with
+        // kDefaultPaceCellsPerTurn: a player who resolves one cell per turn
+        // takes kCellsToResolvePerRound turns, and must then be estimated
+        // exactly as an unprofiled player would be.
+        final state = PublicGameState(
+          grids: [
+            gridOf([1, 2, 3, null, null, null, null, null, null, null, null, null]),
+            PlayerGrid.allHidden(),
+          ],
+        );
+        final belief = BeliefState.fromPublicGameState(state);
+        final genericProfile = PlayerProfile(
+          name: 'Average',
+          roundsObserved: 20,
+          averageTurnsToClose: kCellsToResolvePerRound / kDefaultPaceCellsPerTurn,
+        );
+
+        final unprofiled = estimator.estimate(
+          state: state,
+          belief: belief,
+          playerIndex: 0,
+        );
+        final profiled = estimator.estimate(
+          state: state,
+          belief: belief,
+          playerIndex: 0,
+          profile: genericProfile,
+        );
+
+        expect(
+          profiled.turnsUntilLikelyClose,
+          closeTo(unprofiled.turnsUntilLikelyClose, 1e-9),
+        );
       });
 
       test('a nonpositive averageTurnsToClose falls back to the default', () {
@@ -276,8 +312,8 @@ void main() {
 
       // Player 0 has no profile entry -> generic pace.
       expect(results[0].turnsUntilLikelyClose, 9.0);
-      // Player 1 has the fast profile -> 9 hidden / 2 cells-per-turn.
-      expect(results[1].turnsUntilLikelyClose, 4.5);
+      // Player 1 has the fast profile -> 9 hidden / (10/6) cells-per-turn.
+      expect(results[1].turnsUntilLikelyClose, closeTo(5.4, 1e-9));
     });
   });
 }

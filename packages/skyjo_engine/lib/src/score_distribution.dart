@@ -11,8 +11,10 @@ import 'card_multiset.dart';
 class ScoreDistribution {
   final Map<int, double> _probabilities;
 
-  const ScoreDistribution(Map<int, double> probabilities)
-    : _probabilities = probabilities;
+  /// Takes an unmodifiable copy, so a caller mutating the map afterwards
+  /// cannot mutate this value object.
+  ScoreDistribution(Map<int, double> probabilities)
+    : _probabilities = Map.unmodifiable(probabilities);
 
   /// A distribution over a single, fully-known score.
   factory ScoreDistribution.certain(int score) =>
