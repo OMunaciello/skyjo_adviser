@@ -34,6 +34,22 @@ class CardMultiset {
   /// Values with a nonzero count.
   Iterable<int> get distinctValues => _counts.keys;
 
+  /// The mean value across every card counted here, or 0 for an empty
+  /// multiset.
+  ///
+  /// Applied to a belief pool this is the expected value of any single
+  /// hidden card — every hidden position has the same marginal, so one
+  /// number covers them all (see `BeliefState.hiddenCardPosterior`).
+  double get meanValue {
+    final count = total;
+    if (count == 0) return 0;
+    var sum = 0;
+    for (final entry in _counts.entries) {
+      sum += entry.key * entry.value;
+    }
+    return sum / count;
+  }
+
   /// Expands this multiset into a flat list containing each value repeated
   /// by its count, e.g. for the search phase to shuffle and deal from.
   List<int> toFlatList() => [
@@ -66,10 +82,7 @@ class CardMultiset {
 
     // dp[j] maps partial sum -> combination count, having chosen exactly j
     // cards so far from the values processed up to this point.
-    var dp = List<Map<int, double>>.generate(
-      count + 1,
-      (_) => <int, double>{},
-    );
+    var dp = List<Map<int, double>>.generate(count + 1, (_) => <int, double>{});
     dp[0][0] = 1.0;
 
     for (final value in distinctValues) {

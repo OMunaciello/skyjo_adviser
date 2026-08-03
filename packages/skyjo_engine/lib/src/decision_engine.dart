@@ -1,4 +1,4 @@
-﻿import 'dart:math';
+import 'dart:math';
 
 import 'action.dart';
 import 'belief.dart';
@@ -127,7 +127,7 @@ class DecisionEngine {
       throw StateError('No legal actions at this decision point.');
     }
 
-    final meanUnknown = _meanOf(belief);
+    final meanUnknown = belief.remainingCards.meanValue;
     final ownTotals = List<double>.filled(actions.length, 0);
     final diffTotals = List<double>.filled(actions.length, 0);
 
@@ -152,31 +152,22 @@ class DecisionEngine {
       }
     }
 
-    final evaluations = [
-      for (var a = 0; a < actions.length; a++)
-        ActionEvaluation(
-          action: actions[a],
-          expectedOwnScore: ownTotals[a] / samples,
-          expectedScoreDifferential: diffTotals[a] / samples,
-          samples: samples,
-        ),
-    ]..sort(
-      (x, y) =>
-          x.expectedScoreDifferential.compareTo(y.expectedScoreDifferential),
-    );
+    final evaluations =
+        [
+          for (var a = 0; a < actions.length; a++)
+            ActionEvaluation(
+              action: actions[a],
+              expectedOwnScore: ownTotals[a] / samples,
+              expectedScoreDifferential: diffTotals[a] / samples,
+              samples: samples,
+            ),
+        ]..sort(
+          (x, y) => x.expectedScoreDifferential.compareTo(
+            y.expectedScoreDifferential,
+          ),
+        );
 
     return Decision(evaluations: evaluations);
-  }
-
-  double _meanOf(BeliefState belief) {
-    final remaining = belief.remainingCards;
-    final total = remaining.total;
-    if (total == 0) return 0;
-    var sum = 0;
-    for (final value in remaining.distinctValues) {
-      sum += value * remaining.countOf(value);
-    }
-    return sum / total;
   }
 
   List<CellRef> _hiddenCellRefs(PublicGameState state) => [
@@ -210,10 +201,7 @@ class DecisionEngine {
     for (final ref in hiddenCells) {
       gridValues[ref.playerIndex][ref.cellIndex] = shuffled[cursor++];
     }
-    return _World(
-      gridValues: gridValues,
-      drawPile: shuffled.sublist(cursor),
-    );
+    return _World(gridValues: gridValues, drawPile: shuffled.sublist(cursor));
   }
 
   _Outcome _rollout({
@@ -259,4 +247,3 @@ class _Outcome {
 
   const _Outcome(this.ownScore, this.differential);
 }
-
