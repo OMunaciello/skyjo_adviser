@@ -120,9 +120,25 @@ arrive fast enough to be useful mid-turn.
 - **Don't bundle unrelated changes in one commit.** A refactor and a bug fix
   are two commits.
 - Keep pull requests focused. One idea per PR reviews far faster than five.
-- Make sure CI is green: engine tests, formatting, analysis, and the Android +
+- Make sure CI is green: engine tests, static analysis, and the Android +
   Windows build checks all run on every push and PR
-  ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+  ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Formatting is not
+  gated — see the note above.
+
+## Cutting a release (maintainers)
+
+Pushing a tag is the whole procedure:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+[.github/workflows/release.yml](.github/workflows/release.yml) builds both
+targets, attaches `skyjo-advisor-android.apk` and
+`skyjo-advisor-windows-x64.zip` to a GitHub Release, and publishes it. The
+asset filenames carry no version on purpose, so that
+`/releases/latest/download/<asset>` stays a permanent direct download link;
+the version lives in the release title instead.
 
 ## Reporting bugs
 

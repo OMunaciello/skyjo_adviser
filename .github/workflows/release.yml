@@ -1,0 +1,159 @@
+name: Release
+
+# Cutting a release is one command:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# This builds both targets, attaches the binaries to a GitHub Release, and
+# publishes it. Asset filenames are deliberately *unversioned* so that
+#   https://github.com/<owner>/<repo>/releases/latest/download/<asset>
+# is a permanent direct download link that always serves the newest release.
+# The version lives in the release title and notes instead.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  # Keep in sync with ci.yml.
+  FLUTTER_VERSION: "3.44.8"
+  APK_ASSET: skyjo-advisor-android.apk
+  WINDOWS_ASSET: skyjo-advisor-windows-x64.zip
+
+jobs:
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        working-directory: apps/skyjo_advisor
+        run: flutter pub get
+
+      - name: Build release APK
+        working-directory: apps/skyjo_advisor
+        run: flutter build apk --release
+
+      - name: Stage the APK
+        run: |
+          mkdir -p dist
+          cp apps/skyjo_advisor/build/app/outputs/flutter-apk/app-release.apk \
+             "dist/${{ env.APK_ASSET }}"
+
+      - name: Hand off to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/${{ env.APK_ASSET }}
+          if-no-files-found: error
+
+  windows:
+    name: Build Windows app
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        working-directory: apps/skyjo_advisor
+        run: flutter pub get
+
+      - name: Build Windows release
+        working-directory: apps/skyjo_advisor
+        run: flutter build windows --release
+
+      # The whole Release directory goes in the zip. The .exe alone will not
+      # start: it needs the DLLs and data/ folder beside it.
+      - name: Zip the Windows build
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive `
+            -Path apps/skyjo_advisor/build/windows/x64/runner/Release/* `
+            -DestinationPath "dist/${{ env.WINDOWS_ASSET }}"
+
+      - name: Hand off to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/${{ env.WINDOWS_ASSET }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Collect both binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Write release notes
+        run: |
+          cat > notes.md <<'NOTES'
+          ## Download
+
+          | Platform | File |
+          | --- | --- |
+          | Android | `skyjo-advisor-android.apk` |
+          | Windows | `skyjo-advisor-windows-x64.zip` |
+
+          **Android** — download the APK and open it. Android will ask you to
+          allow installing from this source.
+
+          **Windows** — unzip anywhere and run `skyjo_advisor.exe`. Keep the
+          whole folder together: the executable needs the DLLs and the `data/`
+          directory next to it. SmartScreen will warn about an unknown
+          publisher, since the build is unsigned.
+
+          > The APK is signed with a debug keystore, not a release key. It
+          > installs and runs fine, but a future properly-signed build will not
+          > upgrade over it — you would have to uninstall first.
+
+          See the [README](https://github.com/${{ github.repository }}#readme)
+          for what the app does and how the engine works.
+          NOTES
+
+      # gh is preinstalled on GitHub-hosted runners, so no third-party action
+      # is needed here. Add --generate-notes to append an auto changelog.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --title "Skyjo Advisor ${{ github.ref_name }}" \
+            --notes-file notes.md \
+            "dist/${{ env.APK_ASSET }}" \
+            "dist/${{ env.WINDOWS_ASSET }}"

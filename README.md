@@ -14,28 +14,50 @@ auto-play, no way to play a round against the computer. Every card the app
 knows about is a card you told it about. If you're looking for a playable
 Skyjo implementation, this isn't one.
 
-## Get the app
+## Download
 
-One Flutter codebase, two targets. Neither is on a store yet, so there are two
-ways to get a binary: download the artifact CI built, or build it yourself.
+No install toolchain needed — grab a binary:
 
-| Platform | Direct path to the built app |
+| Platform | Download | Then |
+| --- | --- | --- |
+| **Android** | [skyjo-advisor-android.apk](https://github.com/afuillaweishaupt/skyjobot/releases/latest/download/skyjo-advisor-android.apk) | Open the file. Android will ask you to allow installing from this source. |
+| **Windows** | [skyjo-advisor-windows-x64.zip](https://github.com/afuillaweishaupt/skyjobot/releases/latest/download/skyjo-advisor-windows-x64.zip) | Unzip anywhere, run `skyjo_advisor.exe`. |
+
+Both links always serve the newest version. Older builds are on the
+[releases page](https://github.com/afuillaweishaupt/skyjobot/releases).
+
+*(The links go live with the first tagged release — until then, build from
+source as described below.)*
+
+Two things to expect:
+
+- **Windows: keep the folder together.** `skyjo_advisor.exe` will not start on
+  its own — it needs the `.dll` files and the `data/` directory that ship
+  beside it in the zip. SmartScreen will also warn about an unknown publisher,
+  since the build is unsigned.
+- **The APK is signed with a debug keystore**, not a release key. It installs
+  and runs fine, but a future properly-signed build won't upgrade over it —
+  you'd have to uninstall first.
+
+### Where the binaries come from
+
+Pushing a tag builds both targets and publishes them:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+See [.github/workflows/release.yml](.github/workflows/release.yml). After a
+local release build instead, the same binaries are at:
+
+| Platform | Path after a local build |
 | --- | --- |
 | **Android** | `apps/skyjo_advisor/build/app/outputs/flutter-apk/app-release.apk` |
 | **Windows** | `apps/skyjo_advisor/build/windows/x64/runner/Release/skyjo_advisor.exe` |
 
-Those are the paths after a local release build — see [Building](#building)
-for the commands that produce them.
-
-**Without building anything**, every green CI run attaches both:
-[Actions](https://github.com/afuillaweishaupt/skyjobot/actions/workflows/ci.yml)
-→ newest run → *Artifacts* → `skyjo-advisor-apk` or `skyjo-advisor-windows`.
-GitHub serves artifacts as `.zip`, so unzip before installing. Note the APK is
-signed with a debug keystore, and artifacts expire after 90 days.
-
-> **Windows: take the whole folder.** `skyjo_advisor.exe` will not start on its
-> own — it needs the `.dll` files and the `data/` directory that sit beside it
-> in `Release/`. Copy or zip the entire directory, not just the executable.
+See [Building](#building) for the commands. Every green CI run on any branch
+also attaches both as workflow artifacts, which is handy for testing an
+unreleased change — those expire after 90 days.
 
 The platform projects themselves — Gradle config, manifests, the Windows
 runner — live in [apps/skyjo_advisor/android/](apps/skyjo_advisor/android/) and
