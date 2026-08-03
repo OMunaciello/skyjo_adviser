@@ -14,7 +14,33 @@ auto-play, no way to play a round against the computer. Every card the app
 knows about is a card you told it about. If you're looking for a playable
 Skyjo implementation, this isn't one.
 
-Targets **Android and Windows** from a single Flutter codebase.
+## Get the app
+
+One Flutter codebase, two targets. Neither is on a store yet, so there are two
+ways to get a binary: download the artifact CI built, or build it yourself.
+
+| Platform | Direct path to the built app |
+| --- | --- |
+| **Android** | `apps/skyjo_advisor/build/app/outputs/flutter-apk/app-release.apk` |
+| **Windows** | `apps/skyjo_advisor/build/windows/x64/runner/Release/skyjo_advisor.exe` |
+
+Those are the paths after a local release build — see [Building](#building)
+for the commands that produce them.
+
+**Without building anything**, every green CI run attaches both:
+[Actions](https://github.com/afuillaweishaupt/skyjobot/actions/workflows/ci.yml)
+→ newest run → *Artifacts* → `skyjo-advisor-apk` or `skyjo-advisor-windows`.
+GitHub serves artifacts as `.zip`, so unzip before installing. Note the APK is
+signed with a debug keystore, and artifacts expire after 90 days.
+
+> **Windows: take the whole folder.** `skyjo_advisor.exe` will not start on its
+> own — it needs the `.dll` files and the `data/` directory that sit beside it
+> in `Release/`. Copy or zip the entire directory, not just the executable.
+
+The platform projects themselves live in
+[apps/skyjo_advisor/android/](apps/skyjo_advisor/android/) and
+[apps/skyjo_advisor/windows/](apps/skyjo_advisor/windows/); everything above
+`build/` is generated and git-ignored.
 
 ## Screenshots
 
