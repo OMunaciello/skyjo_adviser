@@ -12,6 +12,8 @@ void main() {
       expect(profile.roundsObserved, 0);
       expect(profile.averageTurnsToClose, isNull);
       expect(profile.closingRiskBias, 0.0);
+      expect(profile.gamesLogged, 0);
+      expect(profile.estimatedWeights, isNull);
     });
   });
 
@@ -40,6 +42,31 @@ void main() {
       expect(cleared.averageTurnsToClose, isNull);
       expect(cleared.roundsObserved, 3);
     });
+
+    test('stores a fitted configuration and the evidence behind it', () {
+      const fitted = PolicyWeights(hiddenCellWeight: 1.4);
+
+      final updated = PlayerProfile.newProfile(
+        'Alex',
+      ).copyWith(gamesLogged: 6, estimatedWeights: fitted);
+
+      expect(updated.gamesLogged, 6);
+      expect(updated.estimatedWeights, fitted);
+      // The two counters track different evidence and move independently.
+      expect(updated.roundsObserved, 0);
+    });
+
+    test('clearEstimatedWeights drops the fit but keeps the count', () {
+      final withFit = PlayerProfile.newProfile('Alex').copyWith(
+        gamesLogged: 6,
+        estimatedWeights: const PolicyWeights(hiddenCellWeight: 1.4),
+      );
+
+      final cleared = withFit.copyWith(clearEstimatedWeights: true);
+
+      expect(cleared.estimatedWeights, isNull);
+      expect(cleared.gamesLogged, 6);
+    });
   });
 
   group('equality', () {
@@ -67,6 +94,22 @@ void main() {
 
       expect(a, isNot(b));
     });
+
+    test('a different fitted configuration makes profiles unequal', () {
+      const a = PlayerProfile(
+        name: 'Alex',
+        gamesLogged: 4,
+        estimatedWeights: PolicyWeights(hiddenCellWeight: 1.1),
+      );
+      const b = PlayerProfile(
+        name: 'Alex',
+        gamesLogged: 4,
+        estimatedWeights: PolicyWeights(hiddenCellWeight: 1.2),
+      );
+
+      expect(a, isNot(b));
+      expect(a, PlayerProfile.fromJson(a.toJson()));
+    });
   });
 
   group('JSON serialization', () {
@@ -92,11 +135,57 @@ void main() {
       );
 
       final text = jsonEncode(profile.toJson());
-      final decoded =
-          jsonDecode(text) as Map<String, Object?>;
+      final decoded = jsonDecode(text) as Map<String, Object?>;
       final restored = PlayerProfile.fromJson(decoded);
 
       expect(restored, profile);
+    });
+
+    test('round-trips a fitted configuration through real JSON text', () {
+      const profile = PlayerProfile(
+        name: 'Sam',
+        gamesLogged: 12,
+        estimatedWeights: PolicyWeights(
+          hiddenCellWeight: 1.2,
+          swapGainThreshold: 2.5,
+          closeRoundUrgency: 3.0,
+        ),
+      );
+
+      final decoded =
+          jsonDecode(jsonEncode(profile.toJson())) as Map<String, Object?>;
+
+      expect(PlayerProfile.fromJson(decoded), profile);
+    });
+
+    test('accepts weights that decode as ints', () {
+      // Same whole-number hazard as averageTurnsToClose: a nested weight
+      // written as "1" has to come back as 1.0, not blow up on a cast.
+      final decoded =
+          jsonDecode(
+                '{"name": "Sam", "gamesLogged": 3, '
+                '"estimatedWeights": {"hiddenCellWeight": 1}}',
+              )
+              as Map<String, Object?>;
+
+      final profile = PlayerProfile.fromJson(decoded);
+
+      expect(profile.estimatedWeights?.hiddenCellWeight, 1.0);
+      // Weights left out of the stored map fall back to their defaults.
+      expect(
+        profile.estimatedWeights?.swapGainThreshold,
+        PolicyWeights.defaults.swapGainThreshold,
+      );
+    });
+
+    test('rejects a stored weight it does not recognize', () {
+      final decoded =
+          jsonDecode(
+                '{"name": "Sam", "estimatedWeights": {"hiddenCelWeight": 1.0}}',
+              )
+              as Map<String, Object?>;
+
+      expect(() => PlayerProfile.fromJson(decoded), throwsArgumentError);
     });
 
     test('accepts a whole-number average that decodes as an int', () {
@@ -123,6 +212,8 @@ void main() {
       expect(profile.roundsObserved, 0);
       expect(profile.averageTurnsToClose, isNull);
       expect(profile.closingRiskBias, 0.0);
+      expect(profile.gamesLogged, 0);
+      expect(profile.estimatedWeights, isNull);
     });
   });
 }

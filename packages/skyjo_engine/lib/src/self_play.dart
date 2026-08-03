@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'deck.dart';
 import 'game_state.dart';
+import 'observed_decision.dart';
 import 'rollout_policy.dart';
 import 'round_simulation.dart';
 
@@ -37,10 +38,17 @@ class SelfPlay {
   const SelfPlay._();
 
   /// Deals and plays one round, returning the final scores.
+  ///
+  /// Pass [onDecision] to capture every choice the policies make as an
+  /// [ObservedDecision] — a synthetic decision log, standing in for logged
+  /// real games until those exist. Since the weights behind each seat are
+  /// known here, a log captured this way is the only place a weight fit can
+  /// be checked against a ground truth.
   static RoundOutcome playRound({
     required List<RolloutPolicy> policies,
     required Random random,
     int maxTurns = 400,
+    DecisionRecorder? onDecision,
   }) {
     final deal = _deal(policies.length, random);
     final simulation = RoundSimulation(
@@ -53,6 +61,7 @@ class SelfPlay {
       meanUnknownCard: deal.meanUnknownCard,
       random: random,
       startPlayer: deal.startPlayer,
+      onDecision: onDecision,
     );
     simulation.playOut(maxTurns: maxTurns);
     return simulation.outcome();
@@ -63,17 +72,25 @@ class SelfPlay {
   ///
   /// [maxRounds] guards against a policy pair that somehow never accumulates
   /// points; hitting it ends the game where it stands.
+  ///
+  /// [onDecision] records every choice made across every round of the game,
+  /// as in [playRound].
   static GameOutcome playGame({
     required List<RolloutPolicy> policies,
     required Random random,
     int targetScore = 100,
     int maxRounds = 60,
+    DecisionRecorder? onDecision,
   }) {
     final totals = List<int>.filled(policies.length, 0);
     final rounds = <RoundOutcome>[];
 
     while (rounds.length < maxRounds) {
-      final round = playRound(policies: policies, random: random);
+      final round = playRound(
+        policies: policies,
+        random: random,
+        onDecision: onDecision,
+      );
       rounds.add(round);
       for (var p = 0; p < totals.length; p++) {
         totals[p] += round.scoreFor(p);

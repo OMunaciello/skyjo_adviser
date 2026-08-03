@@ -1,3 +1,5 @@
+import 'policy_weights.dart';
+
 /// Behavioral profile of one recurring, real opponent.
 ///
 /// A plain, serializable value object: it only holds stats, it does not
@@ -43,11 +45,37 @@ class PlayerProfile {
   /// what "relative to visible risk" should mean numerically.
   final double closingRiskBias;
 
+  /// How many complete games of logged decisions [estimatedWeights] was
+  /// fitted from, or 0 if none have been.
+  ///
+  /// Deliberately separate from [roundsObserved]: that counts the rounds
+  /// behind the pace stats above, which can be filled in from a final
+  /// scoresheet, while this counts games whose *individual decisions* were
+  /// recorded. The two grow at different rates and mean different things,
+  /// and only this one measures the evidence behind a weight fit.
+  ///
+  /// This is the `n` in the shrinkage blend — see `blendPolicyWeights`.
+  final int gamesLogged;
+
+  /// This player's own rollout weights, fitted from their logged decisions,
+  /// or `null` if no fit has been run for them.
+  ///
+  /// A raw individual estimate: with few logged games it is a noisy fit and
+  /// should be shrunk toward the population average before use, rather than
+  /// consumed directly — that is what `blendPolicyWeights` is for.
+  ///
+  /// Unlike the pace stats above, this is genuinely a behavioral model:
+  /// it says how this person trades off revealing against swapping, not
+  /// what cards they hold.
+  final PolicyWeights? estimatedWeights;
+
   const PlayerProfile({
     required this.name,
     this.roundsObserved = 0,
     this.averageTurnsToClose,
     this.closingRiskBias = 0.0,
+    this.gamesLogged = 0,
+    this.estimatedWeights,
   });
 
   /// A freshly created profile for a new opponent, with no observed data.
@@ -59,6 +87,9 @@ class PlayerProfile {
     double? averageTurnsToClose,
     bool clearAverageTurnsToClose = false,
     double? closingRiskBias,
+    int? gamesLogged,
+    PolicyWeights? estimatedWeights,
+    bool clearEstimatedWeights = false,
   }) => PlayerProfile(
     name: name ?? this.name,
     roundsObserved: roundsObserved ?? this.roundsObserved,
@@ -66,15 +97,22 @@ class PlayerProfile {
         ? null
         : (averageTurnsToClose ?? this.averageTurnsToClose),
     closingRiskBias: closingRiskBias ?? this.closingRiskBias,
+    gamesLogged: gamesLogged ?? this.gamesLogged,
+    estimatedWeights: clearEstimatedWeights
+        ? null
+        : (estimatedWeights ?? this.estimatedWeights),
   );
 
-  /// Plain-value serialization — only `String` / `int` / `double` / `null`.
-  /// The UI layer decides how (and whether) to persist the result.
+  /// Plain-value serialization: `String` / `int` / `double` / `null`, plus a
+  /// nested name → value map for [estimatedWeights]. The UI layer decides
+  /// how (and whether) to persist the result.
   Map<String, Object?> toJson() => {
     'name': name,
     'roundsObserved': roundsObserved,
     'averageTurnsToClose': averageTurnsToClose,
     'closingRiskBias': closingRiskBias,
+    'gamesLogged': gamesLogged,
+    'estimatedWeights': estimatedWeights?.toMap(),
   };
 
   /// Rebuilds from [toJson] output.
@@ -83,12 +121,26 @@ class PlayerProfile {
   /// exactly, since a round-trip through JSON text can turn a whole-number
   /// double into an `int` (`4.0` may decode as `4`) depending on the
   /// encoder.
+  ///
+  /// Throws an [ArgumentError] if `estimatedWeights` names a weight that
+  /// [PolicyWeights.fromMap] doesn't recognize — a stored profile written by
+  /// a build with different weights can't be read as if it matched this one.
   factory PlayerProfile.fromJson(Map<String, Object?> json) => PlayerProfile(
     name: json['name'] as String,
     roundsObserved: (json['roundsObserved'] as num?)?.toInt() ?? 0,
     averageTurnsToClose: (json['averageTurnsToClose'] as num?)?.toDouble(),
     closingRiskBias: (json['closingRiskBias'] as num?)?.toDouble() ?? 0.0,
+    gamesLogged: (json['gamesLogged'] as num?)?.toInt() ?? 0,
+    estimatedWeights: _weightsFromJson(json['estimatedWeights']),
   );
+
+  static PolicyWeights? _weightsFromJson(Object? encoded) {
+    if (encoded == null) return null;
+    final map = (encoded as Map<Object?, Object?>).map(
+      (key, value) => MapEntry(key as String, (value as num).toDouble()),
+    );
+    return PolicyWeights.fromMap(map);
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -96,15 +148,24 @@ class PlayerProfile {
       other.name == name &&
       other.roundsObserved == roundsObserved &&
       other.averageTurnsToClose == averageTurnsToClose &&
-      other.closingRiskBias == closingRiskBias;
+      other.closingRiskBias == closingRiskBias &&
+      other.gamesLogged == gamesLogged &&
+      other.estimatedWeights == estimatedWeights;
 
   @override
-  int get hashCode =>
-      Object.hash(name, roundsObserved, averageTurnsToClose, closingRiskBias);
+  int get hashCode => Object.hash(
+    name,
+    roundsObserved,
+    averageTurnsToClose,
+    closingRiskBias,
+    gamesLogged,
+    estimatedWeights,
+  );
 
   @override
   String toString() =>
       'PlayerProfile(name: $name, roundsObserved: $roundsObserved, '
       'averageTurnsToClose: $averageTurnsToClose, '
-      'closingRiskBias: $closingRiskBias)';
+      'closingRiskBias: $closingRiskBias, gamesLogged: $gamesLogged, '
+      'estimatedWeights: $estimatedWeights)';
 }

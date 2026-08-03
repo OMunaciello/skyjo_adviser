@@ -101,6 +101,24 @@ class PolicyWeights {
     closeRoundUrgency: closeRoundUrgency ?? this.closeRoundUrgency,
   );
 
+  /// Field-by-field linear interpolation: `t == 0` returns [a] exactly,
+  /// `t == 1` returns [b] exactly, and values in between mix the two.
+  ///
+  /// Goes through [toMap]/[fromMap] instead of naming the fields, so a
+  /// weight added there is interpolated without touching this. Every weight
+  /// is a plain scalar, which is what makes a per-field blend meaningful at
+  /// all — see `blendPolicyWeights`.
+  ///
+  /// [t] outside 0..1 extrapolates rather than clamping; callers that mean
+  /// "somewhere between these two" should pass a fraction in range.
+  static PolicyWeights lerp(PolicyWeights a, PolicyWeights b, double t) {
+    final from = a.toMap();
+    final to = b.toMap();
+    return PolicyWeights.fromMap({
+      for (final key in from.keys) key: from[key]! * (1 - t) + to[key]! * t,
+    });
+  }
+
   /// The weights as a name → value map, for reporting and for generic
   /// coordinate-ascent style search that shouldn't hard-code field names.
   Map<String, double> toMap() => {
@@ -130,8 +148,7 @@ class PolicyWeights {
     }
     const fallback = PolicyWeights();
     return PolicyWeights(
-      hiddenCellWeight:
-          values['hiddenCellWeight'] ?? fallback.hiddenCellWeight,
+      hiddenCellWeight: values['hiddenCellWeight'] ?? fallback.hiddenCellWeight,
       columnCompletionWeight:
           values['columnCompletionWeight'] ?? fallback.columnCompletionWeight,
       columnProgressWeight:
@@ -169,3 +186,26 @@ class PolicyWeights {
   String toString() =>
       'PolicyWeights(${toMap().entries.map((e) => '${e.key}: ${e.value}').join(', ')})';
 }
+
+/// The range each weight is worth searching over, keyed as in
+/// [PolicyWeights.toMap].
+///
+/// Not a validity constraint — [PolicyWeights] accepts any double, and the
+/// self-play harness is free to try a value outside these bounds by hand.
+/// This is the box an automatic search should stay inside so that a weight
+/// the evidence cannot pin down drifts somewhere plausible instead of
+/// running off to infinity.
+///
+/// The multipliers bottom out at 0 (the "ignore this effect" end) and stop
+/// somewhat above 1 (scoring the effect at more than face value); the
+/// point-scale thresholds span roughly one card value either side of
+/// neutral, since a threshold beyond that would suppress the behaviour it
+/// gates entirely.
+const Map<String, ({double min, double max})> kPolicyWeightSearchRanges = {
+  'hiddenCellWeight': (min: 0.0, max: 2.0),
+  'columnCompletionWeight': (min: 0.0, max: 3.0),
+  'columnProgressWeight': (min: 0.0, max: 3.0),
+  'swapGainThreshold': (min: -6.0, max: 12.0),
+  'discardTakeMargin': (min: -6.0, max: 12.0),
+  'closeRoundUrgency': (min: 0.0, max: 12.0),
+};

@@ -73,8 +73,44 @@ prefer a marginally worse absolute score when that hurts the leader more.
 | [`DecisionEngine`](lib/src/decision_engine.dart) | The PIMC search. `decide` returns a ranked `Decision`. |
 | [`PolicyWeights`](lib/src/policy_weights.dart) | The rollout policy's tunable knobs. |
 | [`OpponentEstimate`](lib/src/opponent_model.dart) | Rule-based read on an opponent's likely score and turns-to-close. |
-| [`PlayerProfile`](lib/src/player_profile.dart) | Per-opponent behavioural stats the opponent model can specialise on. |
+| [`PlayerProfile`](lib/src/player_profile.dart) | Per-opponent behavioural stats the opponent model can specialise on, plus that opponent's own fitted `PolicyWeights`. |
 | [`RoundSimulation`](lib/src/round_simulation.dart) / [`SelfPlay`](lib/src/self_play.dart) | Determinized rollouts and headless self-play, used by search and calibration. |
+| [`ObservedDecision`](lib/src/observed_decision.dart) | One logged decision: the position, and what the player actually did. |
+| [`PolicyWeightsFitter`](lib/src/weight_fitting.dart) | Estimates one player's weights from their decision log. |
+| [`PopulationPolicyWeights`](lib/src/population_weights.dart) | The average across profiles, and the shrinkage blend toward it. |
+| [`CoordinateSearch`](lib/src/weight_search.dart) | Derivative-free weight search, shared by fitting and offline calibration. |
+
+## Per-opponent weights (groundwork, not yet wired in)
+
+The search still rolls every opponent out with one shared policy. The
+estimation machinery for specialising that per person exists and is tested,
+waiting on real decision logging in the app:
+
+```dart
+// A log of what one opponent actually did, position by position.
+final fit = const PolicyWeightsFitter().fit(
+  log: decisions,
+  // Fit only what a log can pin down — see the class docs on
+  // identifiability before widening this.
+  parameters: const ['hiddenCellWeight', 'swapGainThreshold'],
+);
+
+final profile = existing.copyWith(
+  gamesLogged: existing.gamesLogged + gamesJustLogged,
+  estimatedWeights: fit.weights,
+);
+
+// Shrink that fit toward everybody's average, by how much evidence it has.
+final pooled = PopulationPolicyWeights.fromProfiles(allProfiles);
+final useThese = pooled.blendedFor(profile);
+```
+
+A fit from three games is mostly noise, which is what the blend is for:
+`kPopulationPriorStrength` games' worth of population average is mixed in,
+so a thinly-logged profile behaves like a typical player and a heavily
+logged one behaves like themselves. Self-play doubles as a synthetic log
+generator (`SelfPlay.playRound`'s `onDecision`), which is how the fit is
+tested against a known answer.
 
 ## Gotchas
 

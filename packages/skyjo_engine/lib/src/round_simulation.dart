@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'action.dart';
 import 'game_state.dart';
+import 'observed_decision.dart';
 import 'rollout_policy.dart';
 
 /// Final scores for one played-out round.
@@ -66,6 +67,17 @@ class RoundSimulation {
   /// pre-drawn-card actions consume it; it is never dealt from the pile.
   final int? drawnCard;
 
+  /// Notified of every decision the policies make during [playOut], if set.
+  ///
+  /// This is how synthetic decision logs are captured for
+  /// `PolicyWeightsFitter` — self-play with known weights, recorded and
+  /// then fitted back. Null in the search, where snapshotting the table
+  /// once per turn would cost far more than the rollout itself.
+  ///
+  /// [applyAction] deliberately reports nothing: that is the search forcing
+  /// a candidate move to evaluate it, not an observation of anyone's play.
+  final DecisionRecorder? onDecision;
+
   late List<int> _drawPile;
   int _drawIndex = 0;
   final List<int> _discarded;
@@ -89,6 +101,7 @@ class RoundSimulation {
     int startPlayer = 0,
     this.drawnCard,
     int? roundCloserIndex,
+    this.onDecision,
   }) : playerCount = gridValues.length,
        cellCount = gridValues.first.length,
        values = [for (final row in gridValues) List<int>.of(row)],
@@ -193,6 +206,36 @@ class RoundSimulation {
 
   int? get closerIndex => _closerIndex;
 
+  /// The table as it stands, from the point of view of whoever is about to
+  /// act — the same [PublicGameState] a player at a real table could see.
+  ///
+  /// Pass [drawnCard] to describe the post-draw decision point, where the
+  /// card is in hand and out of the pile.
+  ///
+  /// Rebuilds every grid and copies the discard pile, so this is far too
+  /// expensive to call from a rollout. It exists for decision recording,
+  /// which happens on the order of thousands of turns, not billions.
+  PublicGameState publicState({int? drawnCard}) => PublicGameState(
+    grids: [
+      for (var p = 0; p < playerCount; p++)
+        PlayerGrid(
+          cells: [
+            for (var i = 0; i < cellCount; i++)
+              if (removed[p][i])
+                RemovedGridCell(values[p][i])
+              else if (revealed[p][i])
+                RevealedGridCell(values[p][i])
+              else
+                const HiddenGridCell(),
+          ],
+        ),
+    ],
+    discardPile: List<int>.of(_discarded),
+    drawnCard: drawnCard,
+    currentPlayerIndex: _currentPlayer,
+    roundCloserIndex: _closerIndex,
+  );
+
   /// Plays one specific action for the current player, then advances.
   ///
   /// Used by the search to force the candidate action being evaluated; the
@@ -272,20 +315,49 @@ class RoundSimulation {
   void _takeTurn(int p) {
     final view = views[p];
     final policy = policies[p];
+    final recorder = onDecision;
     final top = _discardTop;
     if (top != null && policy.shouldTakeDiscard(view, top, random)) {
       final move = policy.choosePlacement(view, top, random, mustSwap: true);
+      // Taking the discard commits to a swap, so that is the only shape
+      // this decision has an AdvisorAction for. A policy that returned
+      // something else under mustSwap has no legal encoding; leave it
+      // unrecorded rather than logging a move nobody could make.
+      if (recorder != null && move is RolloutSwap) {
+        recorder(
+          ObservedDecision(
+            state: publicState(),
+            action: TakeDiscardAndSwap(move.cellIndex),
+          ),
+        );
+      }
       _takeDiscardTop();
       _applyMove(p, top, move);
       return;
     }
+    // Snapshot before drawing: turning the discard down was decided with
+    // the next card still face-down in the pile.
+    final beforeDraw = recorder == null ? null : publicState();
     final card = _drawCard();
     if (card == null) return;
-    _applyMove(
-      p,
-      card,
-      policy.choosePlacement(view, card, random, mustSwap: false),
-    );
+    final move = policy.choosePlacement(view, card, random, mustSwap: false);
+    if (recorder != null) {
+      recorder(
+        ObservedDecision(state: beforeDraw!, action: const DrawFromDeck()),
+      );
+      recorder(
+        ObservedDecision(
+          state: publicState(drawnCard: card),
+          action: switch (move) {
+            RolloutSwap(:final cellIndex) => SwapDrawnCard(cellIndex),
+            RolloutDiscardAndReveal(:final cellIndex) => DiscardDrawnAndReveal(
+              cellIndex,
+            ),
+          },
+        ),
+      );
+    }
+    _applyMove(p, card, move);
   }
 
   void _applyMove(int p, int card, RolloutMove move) {
