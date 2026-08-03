@@ -37,10 +37,10 @@ signed with a debug keystore, and artifacts expire after 90 days.
 > own — it needs the `.dll` files and the `data/` directory that sit beside it
 > in `Release/`. Copy or zip the entire directory, not just the executable.
 
-The platform projects themselves live in
-[apps/skyjo_advisor/android/](apps/skyjo_advisor/android/) and
-[apps/skyjo_advisor/windows/](apps/skyjo_advisor/windows/); everything above
-`build/` is generated and git-ignored.
+The platform projects themselves — Gradle config, manifests, the Windows
+runner — live in [apps/skyjo_advisor/android/](apps/skyjo_advisor/android/) and
+[apps/skyjo_advisor/windows/](apps/skyjo_advisor/windows/). Everything under
+`build/` is generated output and is git-ignored.
 
 ## Screenshots
 
@@ -79,59 +79,139 @@ The engine is deliberately Flutter-free so it stays unit-testable and can run
 headless from the calibration harness. See [CLAUDE.md](CLAUDE.md) for the full
 design rationale and the decisions behind it.
 
-## How the advice is computed
+## How the engine works
 
 Skyjo has hidden information, but — unlike poker — none of it is *chosen*.
 Hidden card values are dealt at random, so opponents cannot bluff about what
-their face-down cards are worth. That single observation is what keeps this
-tractable without any machine learning.
+their face-down cards are worth. The only genuinely strategic hidden decision
+anyone makes is *when* to end the round.
 
-### 1. Belief state: an exact posterior, not an estimate
+That single observation is what keeps this tractable without any machine
+learning: if nobody can lie to you about values, you don't need to model a
+liar. You need arithmetic. The deck is public and finite, so the probability
+of every unseen card is not estimated — it is *computed*.
+
+### The pipeline
+
+Every edit you make at the table re-runs this end to end, in a background
+isolate, and re-ranks the moves:
+
+```mermaid
+flowchart TD
+    A["PublicGameState<br/><i>only what's visible at the table</i>"] --> B["BeliefState<br/><i>150-card deck − everything seen</i>"]
+    B --> C["Determinize<br/><i>deal the unseen pool into every face-down<br/>cell, leftovers become the draw pile</i>"]
+    C --> D["Rollout<br/><i>play each candidate move to the<br/>end of the round in that world</i>"]
+    D -->|"× N sampled worlds"| C
+    D --> E["Average terminal scores<br/><i>per candidate action</i>"]
+    E --> F["Decision<br/><i>actions ranked by score differential</i>"]
+```
+
+The sections below walk through that pipeline in order.
+
+### 1. Input: only what a player can see
+
+The engine's entire input is a
+[`PublicGameState`](packages/skyjo_engine/lib/src/game_state.dart) — every
+grid as observed at the table, the full discard pile *history*, the card you
+just drew, whose turn it is, and who (if anyone) has closed the round. It
+holds no hidden information of its own. Cells are a sealed type: `Hidden`,
+`Revealed`, or `Removed` by the three-in-a-column rule.
+
+Two entry details are load-bearing rather than cosmetic. The discard pile is
+kept as full history, not just its top card, because every card ever discarded
+stays publicly known and must stay subtracted from the pool. And cards cleared
+by a completed column are listed in that pile too — that is physically where
+they go, and it makes them subtract exactly once instead of twice.
+
+### 2. Belief state: an exact posterior, not an estimate
 
 A Skyjo deck has a fixed, public composition: 5×(−2), 10×(−1), 15×(0), and
 10 copies each of 1–12 — 150 cards. Everything visible at the table (face-up
 cells in every grid, the whole discard pile, the card in your hand) is
 subtracted from that multiset. What's left is the pool of unknown cards.
 
-Conditional on what's visible, the assignment of remaining values to remaining
-hidden positions is a uniformly random permutation. So the marginal
-distribution over *any* single face-down cell — yours or an opponent's — is
-exactly the normalised remaining pool. No approximation, no sampling, no
-per-cell conditioning. See
-[belief.dart](packages/skyjo_engine/lib/src/belief.dart).
+Here is the part that does the real work. Conditional on what's visible, the
+assignment of remaining values to remaining hidden positions is a **uniformly
+random permutation**. So the marginal distribution over *any* single face-down
+cell — yours, an opponent's, or the next card off the draw pile — is exactly
+the normalised remaining pool, and it is the *same* distribution for all of
+them. There is nothing to condition on per cell, because nothing distinguishes
+one face-down position from another.
+
+Concretely: if 40 cards are visible and none of them is a −2, then all five
+−2s are still out there among the 110 unknowns, and every single face-down
+cell has a 5/110 ≈ 4.5% chance of being one. Flip a card, and every remaining
+cell's distribution shifts — which is why entering what opponents reveal
+sharpens your own advice.
+
+This is exact. No approximation, no sampling, no learned model. See
+[belief.dart](packages/skyjo_engine/lib/src/belief.dart). If you enter more
+copies of a value than the deck holds, it throws rather than quietly
+renormalising — that's a data-entry slip surfacing, and silently wrong advice
+is worse than none.
 
 The reference composition lives in one editable constant,
 [`kReferenceDeckComposition`](packages/skyjo_engine/lib/src/deck.dart) — some
 printings have been reported to differ, and nothing else in the engine
 hard-codes deck contents.
 
-### 2. Search: Monte Carlo determinization (PIMC)
+### 3. Search: Monte Carlo determinization (PIMC)
 
-Knowing the distribution isn't the same as knowing the move. To rank moves,
-the engine runs **Perfect Information Monte Carlo**:
+Knowing the distribution isn't the same as knowing the move: a 4.5% chance of
+a −2 doesn't tell you whether to swap. To rank moves, the engine runs
+**Perfect Information Monte Carlo** — turn a hard hidden-information problem
+into many easy perfect-information ones:
 
-1. Sample a complete assignment of hidden cards consistent with the belief
-   state — a "determinized world" where every card is known.
-2. In that world, play each candidate move out to the end of the round.
-3. Repeat across a few hundred worlds and average the terminal scores.
+1. **Determinize.** Shuffle the unknown pool and deal it out: one card to each
+   face-down cell across every grid, and whatever is left over becomes the
+   draw pile, in order. That's a complete "world" consistent with everything
+   you've observed — one specific way reality could be.
+2. **Roll out.** In that world, where every card is known, play *each*
+   candidate move out to the end of the round and record the final scores.
+3. **Repeat and average.** Do it across a few hundred worlds. A move's value
+   is its mean outcome over all of them.
 
-Rounds are short (at most ~12 turns per player), so full rollouts are cheap
-and no learned value function is needed to cut the search depth.
+Rounds are short — at most ~12 turns per player — so a rollout runs to the
+actual end of the round. There is no need for a learned value function to cut
+the search off early, which is precisely the dependency that would have
+dragged a neural network into this project.
 
-Two details that matter for advice quality:
+Two details do a lot of the work here:
 
-- **Paired sampling.** Every candidate action is evaluated against the *same*
-  sampled worlds and the *same* policy random stream (common random numbers).
-  The comparison between two similar moves is therefore paired, which removes
-  most of the sampling noise that would otherwise swamp a real but small
-  difference.
+- **Paired sampling (common random numbers).** Every candidate action is
+  evaluated against the *same* sampled worlds *and* the same policy random
+  stream — each world draws one seed, reused for every action. The comparison
+  between two similar moves is therefore paired, so the shared luck of the
+  deal cancels out instead of drowning a real 0.4-point difference in the
+  noise of a lucky shuffle.
 - **Ranking by differential, not raw score.** Actions are ordered by expected
-  *(own score − best opponent score)*, so a slightly worse absolute score
-  still wins if it hurts the leader more.
+  *(own score − best opponent score)*, not by own score alone. A marginally
+  worse absolute result still wins if it hurts the leader more —
+  `expectedOwnScore` is reported alongside, so you can see the trade.
 
 See [decision_engine.dart](packages/skyjo_engine/lib/src/decision_engine.dart).
 
-### 3. Rollout policy: a handful of named weights
+### 4. What a rollout actually scores
+
+A rollout isn't a heuristic evaluation — it plays the real rules to the end of
+the round, so the ranking accounts for:
+
+- **Three-in-a-column.** Three equal face-up cards in a column are removed and
+  score nothing. Worth chasing for a column of 12s; actively harmful for a
+  column of −2s, and the policy scores that correctly signed.
+- **Who closes, and the final lap.** The round ends when someone resolves
+  their whole grid; everyone else gets one more turn. A player already
+  resolved takes no further turns.
+- **The doubling penalty.** A closer whose score is positive and who fails to
+  finish *strictly* lowest has it **doubled**. This is the reason closing
+  early is a gamble rather than free tempo, and it's why the app asks you to
+  record who closed instead of guessing — during the final lap two grids can
+  both be fully resolved, only one of them took the penalty, and getting it
+  backwards changes the score materially.
+
+See [round_simulation.dart](packages/skyjo_engine/lib/src/round_simulation.dart).
+
+### 5. Rollout policy: a handful of named weights
 
 Inside a rollout, all players act under a heuristic policy driven by six
 tunable, documented weights — how much a face-down cell is worth, how much a
@@ -149,15 +229,61 @@ dart pub get
 dart run bin/compare_policies.dart --round-robin --games=400
 ```
 
-### 4. Opponents and profiles
+### 6. Opponents and profiles
 
 Multiplayer is approximated max-n style — optimise your own outcome against
-modelled opponents rather than solving a full equilibrium. The opponent model
-is rule-based today: from visible cards it estimates each opponent's likely
-current score and how many turns they need before they can close the round.
-It's pluggable, so saved [`PlayerProfile`](packages/skyjo_engine/lib/src/player_profile.dart)
-stats (pace, closing-risk bias) can specialise it per real, recurring
-opponent. Profiles are stored locally on the device — there is no server.
+modelled opponents rather than solving a full multiplayer equilibrium, which
+would cost far more than it's worth for a phone at a kitchen table. Inside a
+rollout, opponents play the same heuristic policy you do.
+
+Alongside the search, a rule-based model reads each opponent from visible
+information alone: the exact distribution over their current grid total
+(known face-up cells, plus the shared posterior over their hidden ones) and
+how many turns they plausibly need before they *can* close. That's the
+"when does someone end this round" signal that the card probabilities can't
+give you.
+
+It's deliberately pluggable. Saved
+[`PlayerProfile`](packages/skyjo_engine/lib/src/player_profile.dart) stats —
+pace, closing-risk bias — can specialise it per real, recurring opponent, which
+is the one place in this design where learning from logged games would pay off.
+Profiles are stored locally on the device; there is no server, and nothing
+leaves the machine.
+
+> **Current limitation:** `DecisionEngine` does not consume the opponent
+> estimator yet, so a linked profile changes the per-opponent estimate shown on
+> screen but does not yet move the recommendation itself.
+
+### Cost, and why it runs off the UI thread
+
+The search does *(candidate actions) × (sampled worlds)* full rollouts per
+decision. Mid-round with a card in hand there are up to 24 candidates, so at
+the default 300 worlds that's roughly 7,000 simulated rounds — for one piece of
+advice, recomputed on every edit.
+
+That's far too slow for the UI thread on a phone, so the app debounces
+requests, coalesces them to one in-flight computation, and runs it in a
+background isolate. Search depth is user-selectable: **fast** (150 worlds),
+**normal** (300), **accurate** (800). More worlds means less sampling noise
+between closely-ranked moves, not a different algorithm.
+
+### Module map
+
+| File | Responsibility |
+| --- | --- |
+| [deck.dart](packages/skyjo_engine/lib/src/deck.dart) | The reference deck composition. Single source of truth for every probability. |
+| [game_state.dart](packages/skyjo_engine/lib/src/game_state.dart) | `PublicGameState`, grids, the sealed cell types. |
+| [belief.dart](packages/skyjo_engine/lib/src/belief.dart) | Exact posterior over hidden cards. |
+| [card_multiset.dart](packages/skyjo_engine/lib/src/card_multiset.dart) | Counting structure the belief pool is built on. |
+| [action.dart](packages/skyjo_engine/lib/src/action.dart) | The four candidate move types. |
+| [decision_engine.dart](packages/skyjo_engine/lib/src/decision_engine.dart) | PIMC search: determinize, roll out, rank. |
+| [round_simulation.dart](packages/skyjo_engine/lib/src/round_simulation.dart) | The rules — turns, column removal, round end, doubling penalty. |
+| [rollout_policy.dart](packages/skyjo_engine/lib/src/rollout_policy.dart) | How players act inside a rollout. |
+| [policy_weights.dart](packages/skyjo_engine/lib/src/policy_weights.dart) | The six tunable knobs. |
+| [opponent_model.dart](packages/skyjo_engine/lib/src/opponent_model.dart) | Rule-based read on opponents' scores and pace. |
+| [score_distribution.dart](packages/skyjo_engine/lib/src/score_distribution.dart) | Distributions over grid totals. |
+| [player_profile.dart](packages/skyjo_engine/lib/src/player_profile.dart) | Per-opponent behavioural stats. |
+| [self_play.dart](packages/skyjo_engine/lib/src/self_play.dart) | Headless self-play, for offline calibration. |
 
 ## Building
 
@@ -180,8 +306,9 @@ flutter pub get
 flutter build apk --release
 ```
 
-The APK lands in `build/app/outputs/flutter-apk/app-release.apk`. To install
-it on a device connected over USB:
+The APK lands in `build/app/outputs/flutter-apk/app-release.apk` — from the
+repo root, `apps/skyjo_advisor/build/app/outputs/flutter-apk/app-release.apk`.
+To install it on a device connected over USB:
 
 ```sh
 flutter install
@@ -207,10 +334,13 @@ flutter pub get
 flutter build windows --release
 ```
 
-The result is in `build/windows/x64/runner/Release/`. That whole directory is
-what you ship: `skyjo_advisor.exe` needs the `.dll` files and the `data/`
-folder sitting next to it. Zip the directory, don't copy out the `.exe`
-alone.
+The executable is `build/windows/x64/runner/Release/skyjo_advisor.exe` — from
+the repo root,
+`apps/skyjo_advisor/build/windows/x64/runner/Release/skyjo_advisor.exe`.
+
+That whole `Release/` directory is what you ship, not just the `.exe`: it
+needs the `.dll` files and the `data/` folder sitting next to it. Zip the
+directory.
 
 ### Running from source
 
