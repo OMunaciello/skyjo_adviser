@@ -1,0 +1,144 @@
+name: CI
+
+# Runs on every push to any branch, and on every pull request. Note that a
+# pull request opened from a branch in this repo therefore builds twice; if
+# that ever gets annoying, narrow the push trigger to `branches: [main]` —
+# the pull_request trigger is the one forks need.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to the same ref supersedes the run in flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in sync with the `environment: sdk:` constraints in the pubspecs and
+  # with the Flutter version used for local development.
+  FLUTTER_VERSION: "3.44.8"
+  DART_VERSION: "3.12.2"
+
+jobs:
+  engine:
+    name: Engine tests (pure Dart)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # No Flutter here on purpose: skyjo_engine must stay Flutter-free, and
+      # a plain Dart SDK is what proves it.
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: ${{ env.DART_VERSION }}
+
+      - name: Install engine dependencies
+        working-directory: packages/skyjo_engine
+        run: dart pub get
+
+      - name: Analyze engine
+        working-directory: packages/skyjo_engine
+        run: dart analyze
+
+      - name: Run engine tests
+        working-directory: packages/skyjo_engine
+        run: dart test
+
+      - name: Install calibration dependencies
+        working-directory: tools/calibration
+        run: dart pub get
+
+      # The calibration scripts depend on the engine by path, so analyzing
+      # them catches API breaks that the engine's own tests wouldn't.
+      - name: Analyze calibration scripts
+        working-directory: tools/calibration
+        run: dart analyze
+
+  android:
+    name: Android build check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # Matches sourceCompatibility / jvmTarget in
+      # apps/skyjo_advisor/android/app/build.gradle.kts.
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install app dependencies
+        working-directory: apps/skyjo_advisor
+        run: flutter pub get
+
+      - name: Analyze app
+        working-directory: apps/skyjo_advisor
+        run: flutter analyze
+
+      # Widget tests are platform-independent, so they run here only rather
+      # than in both build jobs.
+      - name: Run app tests
+        working-directory: apps/skyjo_advisor
+        run: flutter test
+
+      # Release rather than debug: it exercises AOT compilation and icon
+      # tree-shaking, which is where build breaks actually show up. Signed
+      # with the local debug keystore — a build check, not a shippable APK.
+      - name: Build release APK
+        working-directory: apps/skyjo_advisor
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyjo-advisor-apk
+          path: apps/skyjo_advisor/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows build check
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Install app dependencies
+        working-directory: apps/skyjo_advisor
+        run: flutter pub get
+
+      - name: Build Windows release
+        working-directory: apps/skyjo_advisor
+        run: flutter build windows --release
+
+      # The whole Release directory, not just the .exe: the executable needs
+      # the DLLs and data/ folder next to it to run.
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyjo-advisor-windows
+          path: apps/skyjo_advisor/build/windows/x64/runner/Release/
+          if-no-files-found: error
