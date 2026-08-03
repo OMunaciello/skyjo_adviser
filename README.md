@@ -1,6 +1,6 @@
 # Skyjo Advisor
 
-[![CI](https://github.com/afuillaweishaupt/skyjobot/actions/workflows/ci.yml/badge.svg)](https://github.com/afuillaweishaupt/skyjobot/actions/workflows/ci.yml)
+[![CI](https://github.com/OMunaciello/skyjo_adviser/actions/workflows/ci.yml/badge.svg)](https://github.com/OMunaciello/skyjo_adviser/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 A decision-support app for the **physical** card game
@@ -20,11 +20,11 @@ No install toolchain needed — grab a binary:
 
 | Platform | Download | Then |
 | --- | --- | --- |
-| **Android** | [skyjo-advisor-android.apk](https://github.com/afuillaweishaupt/skyjobot/releases/latest/download/skyjo-advisor-android.apk) | Open the file. Android will ask you to allow installing from this source. |
-| **Windows** | [skyjo-advisor-windows-x64.zip](https://github.com/afuillaweishaupt/skyjobot/releases/latest/download/skyjo-advisor-windows-x64.zip) | Unzip anywhere, run `skyjo_advisor.exe`. |
+| **Android** | [skyjo-advisor-android.apk](https://github.com/OMunaciello/skyjo_adviser/releases/latest/download/skyjo-advisor-android.apk) | Open the file. Android will ask you to allow installing from this source. |
+| **Windows** | [skyjo-advisor-windows-x64.zip](https://github.com/OMunaciello/skyjo_adviser/releases/latest/download/skyjo-advisor-windows-x64.zip) | Unzip anywhere, run `skyjo_advisor.exe`. |
 
 Both links always serve the newest version. Older builds are on the
-[releases page](https://github.com/afuillaweishaupt/skyjobot/releases).
+[releases page](https://github.com/OMunaciello/skyjo_adviser/releases).
 
 *(The links go live with the first tagged release — until then, build from
 source as described below.)*
@@ -241,15 +241,67 @@ completed column is worth, when to take the discard, and so on. Not a neural
 network; just numbers a black-box parameter search can perturb. See
 [policy_weights.dart](packages/skyjo_engine/lib/src/policy_weights.dart).
 
-The defaults are risk-neutral except `hiddenCellWeight`, which self-play
-calibration puts on a broad plateau around 0.65. You can re-run that search
-yourself:
+The defaults are risk-neutral (every effect scored at face value) except
+`hiddenCellWeight`, which is 0.65. You can re-run the comparison yourself:
 
 ```sh
 cd tools/calibration
 dart pub get
 dart run bin/compare_policies.dart --round-robin --games=400
 ```
+
+#### How the weights were chosen
+
+Nothing here is learned. Every weight was picked by **black-box comparison
+over self-play batches** — propose a configuration, play it against a
+reference, keep what measurably wins. The full record:
+
+**`hiddenCellWeight = 0.65` is the only tuned weight.** Self-play puts the
+optimum on a broad plateau between roughly 0.50 and 0.75. At 0.65 it beats
+risk-neutral play (1.0) **77.3% to 22.7%**, and falls off sharply above 0.85
+and below 0.25. The intuition: swapping into a face-down cell throws away a
+card you haven't seen, so the option value of leaving it face-down exceeds its
+raw expectation. Every other weight sits at its neutral value because no
+tested alternative beat it.
+
+**A wider sweep in August 2026 tried to improve on that and failed to.** It
+searched `hiddenCellWeight` × `swapGainThreshold` — coarse grid, then fine,
+then along the ridge — as a gauntlet against two fixed references (`baseline`
+and `column-blind`) rather than a full round-robin, at 4,000–8,000 games per
+matchup across several seeds, with antithetic seating pairs so deal luck and
+turn-order cancel. Findings:
+
+- Candidates did beat baseline in rollout self-play: `swapGainThreshold ≈ 1.5`
+  with `hiddenCellWeight 0.75` won by **+2.2pp at 3 players and +3.3pp at 4**,
+  replicated on independent seeds.
+- **Run through the actual PIMC search, none of them confirmed** — the
+  strongest rollout candidate was the one the real search liked *least*.
+  The defaults were therefore left alone.
+- **Do not lower `hiddenCellWeight` below 0.65.** It helps slightly heads-up
+  but *reverses sign* at 3–4 players (−3.0pp, −4.4pp), and the app is used
+  multiplayer.
+- `swapGainThreshold` is the more promising axis if anyone revisits this, but
+  note it currently gates two different behaviours at once (whether to take
+  the discard, and whether to swap or flip), so a gain can't be attributed to
+  either.
+
+**The trap worth knowing before you tune anything.** In `compare_policies.dart`
+the weights *are* the player. In the app they are the *evaluator inside
+rollouts*, and a stronger player is not automatically a better evaluator —
+a well-known effect in PIMC and MCTS search. Treat rollout-only self-play
+results as suggestive of search behaviour, never as confirmation of it.
+Confirm candidates by driving `DecisionEngine` itself before believing them.
+
+Two more measurement hazards, both of which have already produced misleading
+numbers here:
+
+- **Selection bias.** The winner of a wide sweep is biased upward simply by
+  being the maximum of many noisy estimates. In the sweep above, the coarse
+  winner regressed from 51.9% to 50.8% on a fresh seed. Always re-run
+  finalists on seeds they weren't selected on.
+- **Points per round can hide a real effect.** One candidate improved win rate
+  by ~1.9pp while mean points per round moved 19.90 → 19.89. A harness
+  measuring only points per round would have scored that as nothing.
 
 ### 6. Opponents and profiles
 
