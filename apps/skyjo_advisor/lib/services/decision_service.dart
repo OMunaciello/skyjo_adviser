@@ -6,9 +6,9 @@ import 'package:skyjo_engine/skyjo_engine.dart';
 
 /// How much search to spend per decision.
 enum SearchQuality {
-  fast(150, 'Fast'),
-  normal(300, 'Normal'),
-  accurate(800, 'Accurate');
+  fast(800, 'Fast'),
+  normal(1600, 'Normal'),
+  accurate(3200, 'Accurate');
 
   const SearchQuality(this.samples, this.label);
 

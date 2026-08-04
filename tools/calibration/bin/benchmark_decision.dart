@@ -31,7 +31,8 @@ void main(List<String> arguments) {
     // Warm up the JIT so the first timed run isn't measuring compilation.
     DecisionEngine(samples: 50, random: Random(0)).decide(state);
 
-    for (final samples in [200, 1000]) {
+    // The three SearchQuality budgets the app ships.
+    for (final samples in [800, 1600, 3200]) {
       final engine = DecisionEngine(samples: samples, random: Random(42));
 
       final stopwatch = Stopwatch()..start();

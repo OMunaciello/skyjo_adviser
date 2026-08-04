@@ -369,14 +369,27 @@ start about 72% of the time, a −2 and it's about 6%.
 
 The search does *(candidate actions) × (sampled worlds)* full rollouts per
 decision. Mid-round with a card in hand there are up to 24 candidates, so at
-the default 300 worlds that's roughly 7,000 simulated rounds — for one piece of
-advice, recomputed on every edit.
+the default 1,600 worlds that's roughly 38,000 simulated rounds — for one piece
+of advice, recomputed on every edit.
 
 That's far too slow for the UI thread on a phone, so the app debounces
 requests, coalesces them to one in-flight computation, and runs it in a
-background isolate. Search depth is user-selectable: **fast** (150 worlds),
-**normal** (300), **accurate** (800). More worlds means less sampling noise
+background isolate. Search depth is user-selectable: **fast** (800 worlds),
+**normal** (1,600), **accurate** (3,200). More worlds means less sampling noise
 between closely-ranked moves, not a different algorithm.
+
+Measured on a Windows desktop, AOT-compiled, three players
+(`tools/calibration/bin/benchmark_decision.dart`):
+
+| Quality | Worlds | Pre-draw (13 candidates) | Post-draw (19 candidates) |
+| --- | --- | --- | --- |
+| Fast | 800 | 0.8 s | 1.1 s |
+| Normal | 1,600 | 1.5 s | 2.2 s |
+| Accurate | 3,200 | 3.0 s | 4.3 s |
+
+A phone is several times slower than that. The wait is not felt as a freeze —
+the previous recommendation stays on screen, dimmed, until the new one lands —
+but on mobile it is worth dropping to **fast** if the panel feels behind you.
 
 ### Module map
 
