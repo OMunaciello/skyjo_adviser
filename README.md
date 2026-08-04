@@ -78,8 +78,10 @@ runner — live in [apps/skyjo_advisor/android/](apps/skyjo_advisor/android/) an
 
 1. **Setup** — pick how many players are at the table and who is sitting
    where. Recurring opponents can be attached to a saved profile.
-2. **Deal** — tap in the two cards each player turns face-up, and the two of
-   your own.
+2. **Deal** — the panel first tells you *which* two of your own cards to turn
+   over, then you tap in what they turned out to be, along with the two each
+   opponent flipped. The highest face-up total takes the first turn, and the
+   app works out who that is as soon as the last card is entered.
 3. **Your turn** — the advice panel names the move: draw from the deck, take
    the discard into a specific cell, swap your drawn card, or throw it away
    and flip. Tap through to see every candidate ranked.
@@ -328,6 +330,41 @@ leaves the machine.
 > estimator yet, so a linked profile changes the per-opponent estimate shown on
 > screen but does not yet move the recommendation itself.
 
+### 7. The deal: which two cards to turn up
+
+A round opens before any move is available: every player turns two of their
+twelve face-down cards over, and the highest total goes first. So the first
+question the advisor answers is not "what do I play" but "which two do I
+flip", handled by
+[opening_flip.dart](packages/skyjo_engine/lib/src/opening_flip.dart).
+
+The candidate set is much smaller than it looks. Before anything is revealed
+every face-down cell carries the same posterior, so no choice of cells can
+change *which values* you turn up — and therefore none can change your odds of
+winning the deal and moving first. What's left is geometry: a column is the
+only thing the rules ever join three cards by, so the 66 ways to pick two
+cells out of twelve collapse into exactly two distinct openings — **both cards
+in one column**, or **one card in each of two columns**. The advisor
+enumerates candidates by quotienting the grid by its own symmetries (rows are
+meaningless, columns are interchangeable, face-down cells within a column are
+interchangeable), which yields those two automatically, and keeps working for
+tables that flip one card at a time.
+
+Each candidate is then rolled out the same way a move is, except the rollout
+has to model the deal itself: the opponents flip too, one card is turned up to
+start the discard pile, and the starting seat falls out of the resulting
+totals rather than being given.
+
+**What it finds is that the two openings are indistinguishable.** Across 3,200
+sampled deals the gap is under 0.1 points either way, well inside its own
+error bar, at two, three and four players alike. The panel says so — it names
+a pair to flip, because you have to flip something, but it reports "the
+alternatives are within noise" rather than dressing a coin flip up as
+strategy. What it also reports is the genuinely informative number: how often
+that flip leaves you first to move. That one is not a lever but it is real
+information, and it swings hard once a card is known — turn up a 12 and you
+start about 72% of the time, a −2 and it's about 6%.
+
 ### Cost, and why it runs off the UI thread
 
 The search does *(candidate actions) × (sampled worlds)* full rollouts per
@@ -351,6 +388,8 @@ between closely-ranked moves, not a different algorithm.
 | [card_multiset.dart](packages/skyjo_engine/lib/src/card_multiset.dart) | Counting structure the belief pool is built on. |
 | [action.dart](packages/skyjo_engine/lib/src/action.dart) | The four candidate move types. |
 | [decision_engine.dart](packages/skyjo_engine/lib/src/decision_engine.dart) | PIMC search: determinize, roll out, rank. |
+| [determinization.dart](packages/skyjo_engine/lib/src/determinization.dart) | Sampling one complete world from the belief pool. Shared by both searches. |
+| [opening_flip.dart](packages/skyjo_engine/lib/src/opening_flip.dart) | The deal: which two cards to turn up, and who that makes the starting player. |
 | [round_simulation.dart](packages/skyjo_engine/lib/src/round_simulation.dart) | The rules — turns, column removal, round end, doubling penalty. |
 | [rollout_policy.dart](packages/skyjo_engine/lib/src/rollout_policy.dart) | How players act inside a rollout. |
 | [policy_weights.dart](packages/skyjo_engine/lib/src/policy_weights.dart) | The six tunable knobs. |

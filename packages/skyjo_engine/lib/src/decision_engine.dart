@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'action.dart';
 import 'belief.dart';
+import 'determinization.dart';
 import 'game_state.dart';
 import 'rollout_policy.dart';
 import 'round_simulation.dart';
@@ -132,10 +133,15 @@ class DecisionEngine {
     final diffTotals = List<double>.filled(actions.length, 0);
 
     final pool = belief.remainingCards.toFlatList();
-    final hiddenCells = _hiddenCellRefs(state);
+    final hiddenCells = hiddenCellRefs(state);
 
     for (var s = 0; s < samples; s++) {
-      final world = _sampleWorld(state, pool, hiddenCells);
+      final world = sampleDeterminizedWorld(
+        state: state,
+        pool: pool,
+        hiddenCells: hiddenCells,
+        random: _random,
+      );
       // Same seed for every action, so policy randomness is paired too.
       final worldSeed = _random.nextInt(1 << 30);
 
@@ -170,43 +176,9 @@ class DecisionEngine {
     return Decision(evaluations: evaluations);
   }
 
-  List<CellRef> _hiddenCellRefs(PublicGameState state) => [
-    for (var p = 0; p < state.grids.length; p++)
-      for (var c = 0; c < state.grids[p].cells.length; c++)
-        if (state.grids[p].cells[c] is HiddenGridCell)
-          (playerIndex: p, cellIndex: c),
-  ];
-
-  /// Deals [pool] out to the face-down cells; whatever is left over is the
-  /// draw pile, in order.
-  _World _sampleWorld(
-    PublicGameState state,
-    List<int> pool,
-    List<CellRef> hiddenCells,
-  ) {
-    final shuffled = List<int>.of(pool)..shuffle(_random);
-    final gridValues = [
-      for (final grid in state.grids)
-        [
-          for (final cell in grid.cells)
-            switch (cell) {
-              HiddenGridCell() => 0,
-              RevealedGridCell(:final value) => value,
-              RemovedGridCell(:final value) => value,
-            },
-        ],
-    ];
-
-    var cursor = 0;
-    for (final ref in hiddenCells) {
-      gridValues[ref.playerIndex][ref.cellIndex] = shuffled[cursor++];
-    }
-    return _World(gridValues: gridValues, drawPile: shuffled.sublist(cursor));
-  }
-
   _Outcome _rollout({
     required PublicGameState state,
-    required _World world,
+    required DeterminizedWorld world,
     required AdvisorAction action,
     required double meanUnknown,
     required Random random,
@@ -231,14 +203,6 @@ class DecisionEngine {
       outcome.differentialFor(me).toDouble(),
     );
   }
-}
-
-/// One determinized assignment of hidden cards.
-class _World {
-  final List<List<int>> gridValues;
-  final List<int> drawPile;
-
-  const _World({required this.gridValues, required this.drawPile});
 }
 
 class _Outcome {

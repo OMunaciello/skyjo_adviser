@@ -17,6 +17,15 @@ int? revealedValue(MatchState match, int player, int cell) {
   return gridCell is RevealedGridCell ? gridCell.value : null;
 }
 
+/// Turns two cards face up for each seat named in [cards], which is what a
+/// real deal ends with.
+void dealTwoEach(MatchState match, Map<int, List<int>> cards) {
+  for (final entry in cards.entries) {
+    match.editCell(entry.key, 0, RevealedGridCell(entry.value[0]));
+    match.editCell(entry.key, 1, RevealedGridCell(entry.value[1]));
+  }
+}
+
 void main() {
   group('taking the discard', () {
     test('moves the taken card out of the pile and the old card in', () {
@@ -167,6 +176,115 @@ void main() {
     });
   });
 
+  group('the deal', () {
+    test('a fresh table owes two cards per seat', () {
+      final match = newMatch(players: 3);
+
+      expect(match.isOpeningPhase, isTrue);
+      expect(match.awaitingMyOpeningFlips, isTrue);
+      expect(match.openingFlipsRemainingFor(0), 2);
+      expect(match.openingFlipsRemainingFor(2), 2);
+    });
+
+    test('the user stops being asked once their own two are up', () {
+      final match = newMatch(players: 3);
+      dealTwoEach(match, {
+        0: [4, 5],
+      });
+
+      expect(match.awaitingMyOpeningFlips, isFalse);
+      // The opponents' cards are still wanted, so the deal is not over.
+      expect(match.isOpeningPhase, isTrue);
+    });
+
+    test('the highest face-up total takes the first turn', () {
+      final match = newMatch(players: 3);
+      dealTwoEach(match, {
+        0: [3, 4], // 7
+        1: [1, 2], // 3
+        2: [12, -1], // 11
+      });
+
+      expect(match.isOpeningPhase, isFalse);
+      expect(match.currentPlayerIndex, 2);
+    });
+
+    test('the starter is not settled until every seat has flipped', () {
+      final match = newMatch(players: 3);
+      dealTwoEach(match, {
+        0: [3, 4],
+        1: [12, 12],
+      });
+
+      // Player 1 leads so far, but player 2 has not flipped: naming a
+      // starter now could name the wrong one.
+      expect(match.currentPlayerIndex, MatchState.myIndex);
+
+      dealTwoEach(match, {
+        2: [1, 1],
+      });
+      expect(match.currentPlayerIndex, 1);
+    });
+
+    test('correcting a mis-entered card re-decides who starts', () {
+      final match = newMatch(players: 2);
+      dealTwoEach(match, {
+        0: [3, 4], // 7
+        1: [12, 5], // 17
+      });
+      expect(match.currentPlayerIndex, 1);
+
+      // That 12 was really a 1, which drops them to 6 against the user's 7.
+      match.editCell(1, 0, const RevealedGridCell(1));
+
+      expect(match.currentPlayerIndex, 0);
+    });
+
+    test('naming the starter by hand survives further entry', () {
+      final match = newMatch(players: 3);
+      dealTwoEach(match, {
+        0: [3, 4],
+        1: [1, 2],
+      });
+      match.setCurrentPlayer(1);
+
+      dealTwoEach(match, {
+        2: [12, 12],
+      });
+
+      // Seat 2 won the deal on the cards, but the user said otherwise.
+      expect(match.currentPlayerIndex, 1);
+    });
+
+    test('a logged turn ends the deal even with cards left unentered', () {
+      final match = newMatch(players: 3);
+      dealTwoEach(match, {
+        0: [4, 5],
+      });
+      expect(match.isOpeningPhase, isTrue);
+
+      match.skipTurn();
+
+      expect(match.isOpeningPhase, isFalse);
+      expect(match.awaitingMyOpeningFlips, isFalse);
+    });
+
+    test('undo puts the deal back the way it was', () {
+      final match = newMatch(players: 2);
+      dealTwoEach(match, {
+        0: [3, 4],
+        1: [12, 5],
+      });
+      expect(match.currentPlayerIndex, 1);
+
+      match.undo();
+
+      expect(match.currentPlayerIndex, 0);
+      expect(match.awaitingMyOpeningFlips, isFalse);
+      expect(match.isOpeningPhase, isTrue);
+    });
+  });
+
   group('round close', () {
     test('the first player to resolve their grid is recorded as closer', () {
       final match = newMatch(players: 2);
@@ -245,17 +363,20 @@ void main() {
       expect(match.consistencyError, isNotNull);
     });
 
-    test('a new round clears the table and rotates the starting player', () {
+    test('a new round clears the table and reopens the deal', () {
       final match = newMatch(players: 3);
       match.pushDiscard(4);
-      match.editCell(0, 0, const RevealedGridCell(9));
+      dealTwoEach(match, {0: [1, 2], 1: [3, 4], 2: [5, 6]});
+      match.skipTurn();
 
       match.startNextRound();
 
       expect(match.roundNumber, 2);
       expect(match.discardPile, isEmpty);
-      expect(match.currentPlayerIndex, 1);
       expect(match.gridOf(0).cells.every((c) => c is HiddenGridCell), isTrue);
+      // Who starts is settled by the new deal, not carried over or rotated.
+      expect(match.isOpeningPhase, isTrue);
+      expect(match.awaitingMyOpeningFlips, isTrue);
     });
 
     test('survives a round trip through storage', () {

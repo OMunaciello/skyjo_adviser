@@ -15,6 +15,14 @@ enum SearchQuality {
   /// Determinized worlds per decision, passed to [DecisionEngine.samples].
   final int samples;
   final String label;
+
+  /// Determinized deals per candidate opening flip.
+  ///
+  /// Four times the mid-round budget, which still costs less: the deal has
+  /// two candidates to weigh where a mid-round turn has a dozen or more, and
+  /// the gap between two openings is far smaller than the gap between two
+  /// moves, so it needs the extra resolution to show up at all.
+  int get openingFlipSamples => samples * 4;
 }
 
 /// Runs [DecisionEngine] off the UI thread and keeps the latest result.
@@ -32,12 +40,13 @@ class DecisionService extends ChangeNotifier {
   static const Duration _debounceDelay = Duration(milliseconds: 250);
 
   Decision? _decision;
+  OpeningFlipDecision? _openingFlip;
   String? _error;
   bool _busy = false;
   bool _stale = false;
   SearchQuality _quality = SearchQuality.normal;
 
-  PublicGameState? _queued;
+  _Request? _queued;
   Timer? _debounce;
 
   /// Incremented on every new request so a slow result from a superseded
@@ -45,6 +54,11 @@ class DecisionService extends ChangeNotifier {
   int _generation = 0;
 
   Decision? get decision => _decision;
+
+  /// The latest deal-time recommendation, or `null` if the last request was
+  /// for a move. The two are mutually exclusive — only one of them can apply
+  /// at a given point in a round.
+  OpeningFlipDecision? get openingFlip => _openingFlip;
 
   /// A readable explanation of why the last decision failed, or `null`.
   String? get error => _error;
@@ -63,10 +77,19 @@ class DecisionService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Asks for a recommendation at [state], replacing any pending request.
-  void request(PublicGameState state) {
-    _queued = state;
-    _stale = _decision != null;
+  /// Asks for a move recommendation at [state], replacing any pending
+  /// request.
+  void request(PublicGameState state) =>
+      _enqueue(state, isOpeningFlip: false);
+
+  /// Asks which cards [state]'s current player should turn face up for the
+  /// deal, replacing any pending request.
+  void requestOpeningFlip(PublicGameState state) =>
+      _enqueue(state, isOpeningFlip: true);
+
+  void _enqueue(PublicGameState state, {required bool isOpeningFlip}) {
+    _queued = _Request(state, isOpeningFlip: isOpeningFlip);
+    _stale = isOpeningFlip ? _openingFlip != null : _decision != null;
     _generation++;
     notifyListeners();
 
@@ -81,6 +104,7 @@ class DecisionService extends ChangeNotifier {
     _queued = null;
     _generation++;
     _decision = null;
+    _openingFlip = null;
     _error = null;
     _stale = false;
     notifyListeners();
@@ -88,30 +112,41 @@ class DecisionService extends ChangeNotifier {
 
   Future<void> _drain() async {
     if (_busy) return; // _drain runs again when the current pass finishes.
-    final state = _queued;
-    if (state == null) return;
+    final request = _queued;
+    if (request == null) return;
     _queued = null;
 
     final generation = _generation;
-    final samples = _quality.samples; // Local: the closure below must not
-    // capture `this`, which is not sendable to an isolate.
+    // Locals: the closures below must not capture `this`, which is not
+    // sendable to an isolate.
+    final state = request.state;
+    final samples = _quality.samples;
+    final openingSamples = _quality.openingFlipSamples;
 
     _busy = true;
     notifyListeners();
 
-    Decision? result;
+    Decision? move;
+    OpeningFlipDecision? flip;
     String? failure;
     try {
-      result = await Isolate.run(
-        () => DecisionEngine(samples: samples).decide(state),
-      );
+      if (request.isOpeningFlip) {
+        flip = await Isolate.run(
+          () => OpeningFlipAdvisor(samples: openingSamples).advise(state),
+        );
+      } else {
+        move = await Isolate.run(
+          () => DecisionEngine(samples: samples).decide(state),
+        );
+      }
     } on Object catch (e) {
       failure = _describe(e);
     }
 
     _busy = false;
     if (generation == _generation) {
-      _decision = result;
+      _decision = move;
+      _openingFlip = flip;
       _error = failure;
       _stale = false;
     }
@@ -132,4 +167,15 @@ class DecisionService extends ChangeNotifier {
     _debounce?.cancel();
     super.dispose();
   }
+}
+
+/// A pending search: the table it applies to, and which question to ask of
+/// it.
+class _Request {
+  final PublicGameState state;
+
+  /// True for "which cards should I turn up", false for "what should I do".
+  final bool isOpeningFlip;
+
+  const _Request(this.state, {required this.isOpeningFlip});
 }

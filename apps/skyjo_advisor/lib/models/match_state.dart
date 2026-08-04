@@ -41,7 +41,8 @@ class MatchState extends ChangeNotifier {
   int? _roundCloserIndex;
   int _turnsSinceClose;
   int _roundNumber;
-  int _startPlayerIndex;
+  int _turnsPlayed;
+  bool _startPlayerSetByHand;
 
   final List<_Snapshot> _undoStack = [];
 
@@ -50,10 +51,11 @@ class MatchState extends ChangeNotifier {
       _seats = List.unmodifiable(seats),
       _grids = _freshGrids(seats.length),
       _discardPile = [],
-      _currentPlayerIndex = 0,
+      _currentPlayerIndex = myIndex,
       _turnsSinceClose = 0,
       _roundNumber = 1,
-      _startPlayerIndex = 0;
+      _turnsPlayed = 0,
+      _startPlayerSetByHand = false;
 
   static List<List<GridCell>> _freshGrids(int playerCount) => [
     for (var p = 0; p < playerCount; p++)
@@ -74,12 +76,18 @@ class MatchState extends ChangeNotifier {
   PlayerGrid gridOf(int playerIndex) =>
       PlayerGrid(cells: List.unmodifiable(_grids[playerIndex]));
 
-  /// The immutable snapshot the engine consumes.
-  PublicGameState get publicState => PublicGameState(
+  /// The immutable snapshot the engine consumes, from the seat on turn.
+  PublicGameState get publicState => publicStateFor(_currentPlayerIndex);
+
+  /// The same snapshot, but asking on behalf of [playerIndex].
+  ///
+  /// Deal-time advice needs this: it is about the user's own grid whoever is
+  /// nominally on turn, and during the deal nobody is really on turn at all.
+  PublicGameState publicStateFor(int playerIndex) => PublicGameState(
     grids: [for (var p = 0; p < playerCount; p++) gridOf(p)],
     discardPile: List.unmodifiable(_discardPile),
     drawnCard: _drawnCard,
-    currentPlayerIndex: _currentPlayerIndex,
+    currentPlayerIndex: playerIndex,
     roundCloserIndex: _roundCloserIndex,
   );
 
@@ -92,6 +100,33 @@ class MatchState extends ChangeNotifier {
   }
 
   bool get isRoundOver => finalLapTurnsRemaining == 0;
+
+  // ---------------------------------------------------------------- the deal
+
+  /// How many cells [playerIndex] still has to turn face up before play
+  /// starts.
+  int openingFlipsRemainingFor(int playerIndex) =>
+      openingFlipsRemaining(gridOf(playerIndex));
+
+  /// Cells the user still owes. While this is non-zero the advisor's job is
+  /// to recommend *which* cards to turn over, not what move to make.
+  bool get awaitingMyOpeningFlips =>
+      _turnsPlayed == 0 && openingFlipsRemainingFor(myIndex) > 0;
+
+  /// Whether the round is still being dealt: nobody has taken a turn and
+  /// somebody at the table still has cards to turn face up.
+  ///
+  /// Stays true after the user has flipped, while the opponents' cards are
+  /// still being entered. Those cards are free information the belief state
+  /// wants, so the screen keeps asking for them — but it does not block, and
+  /// the first logged turn ends the deal either way.
+  bool get isOpeningPhase {
+    if (_turnsPlayed > 0) return false;
+    for (var p = 0; p < playerCount; p++) {
+      if (openingFlipsRemainingFor(p) > 0) return true;
+    }
+    return false;
+  }
 
   /// Whether every cell of [playerIndex]'s grid is accounted for.
   bool isFullyResolved(int playerIndex) =>
@@ -167,6 +202,7 @@ class MatchState extends ChangeNotifier {
       final closedBefore = _roundCloserIndex != null;
       _settle(player);
       if (closedBefore) _turnsSinceClose++;
+      _turnsPlayed++;
       _currentPlayerIndex = (_currentPlayerIndex + 1) % playerCount;
     });
   }
@@ -180,6 +216,7 @@ class MatchState extends ChangeNotifier {
   void skipTurn() => _mutate(() {
     final closedBefore = _roundCloserIndex != null;
     if (closedBefore) _turnsSinceClose++;
+    _turnsPlayed++;
     _currentPlayerIndex = (_currentPlayerIndex + 1) % playerCount;
   });
 
@@ -192,6 +229,7 @@ class MatchState extends ChangeNotifier {
   void editCell(int playerIndex, int cellIndex, GridCell cell) => _mutate(() {
     _grids[playerIndex][cellIndex] = cell;
     _settle(playerIndex);
+    _applyOpeningStartPlayer();
   });
 
   /// Appends a card to the discard pile by hand.
@@ -211,11 +249,21 @@ class MatchState extends ChangeNotifier {
   void setRoundCloser(int? playerIndex) =>
       _mutate(() => _roundCloserIndex = playerIndex);
 
-  void setCurrentPlayer(int playerIndex) =>
-      _mutate(() => _currentPlayerIndex = playerIndex);
+  /// Names the player on turn by hand.
+  ///
+  /// Also pins the starting player for the rest of the deal: an explicit
+  /// choice should survive the next card being entered, and the tie-break
+  /// [openingStartPlayer] applies is only a convention the user may want to
+  /// overrule.
+  void setCurrentPlayer(int playerIndex) => _mutate(() {
+    _currentPlayerIndex = playerIndex;
+    if (_turnsPlayed == 0) _startPlayerSetByHand = true;
+  });
 
-  /// Clears the table for the next round, keeping the seats. The starting
-  /// player rotates, as at a real table.
+  /// Clears the table for the next round, keeping the seats.
+  ///
+  /// Who starts is left open rather than rotated: it is decided by the deal,
+  /// once every player's two face-up cards have been entered.
   void startNextRound() => _mutate(() {
     _grids = _freshGrids(playerCount);
     _discardPile = [];
@@ -223,8 +271,9 @@ class MatchState extends ChangeNotifier {
     _roundCloserIndex = null;
     _turnsSinceClose = 0;
     _roundNumber++;
-    _startPlayerIndex = (_startPlayerIndex + 1) % playerCount;
-    _currentPlayerIndex = _startPlayerIndex;
+    _turnsPlayed = 0;
+    _startPlayerSetByHand = false;
+    _currentPlayerIndex = myIndex;
   });
 
   void undo() {
@@ -243,6 +292,20 @@ class MatchState extends ChangeNotifier {
       _roundCloserIndex = playerIndex;
       _turnsSinceClose = 0;
     }
+  }
+
+  /// Hands the round to whoever won the deal, once every grid has its two
+  /// cards face up: highest total starts.
+  ///
+  /// This is the rule the app used to get wrong by rotating the starter
+  /// round by round. Skipped once a turn has been logged — by then the
+  /// question is settled — and once the user has named a starter by hand.
+  void _applyOpeningStartPlayer() {
+    if (_turnsPlayed > 0 || _startPlayerSetByHand) return;
+    final starter = openingStartPlayer([
+      for (var p = 0; p < playerCount; p++) gridOf(p),
+    ]);
+    if (starter != null) _currentPlayerIndex = starter;
   }
 
   void _removeCompletedColumns(int playerIndex) {
@@ -283,7 +346,8 @@ class MatchState extends ChangeNotifier {
     roundCloserIndex: _roundCloserIndex,
     turnsSinceClose: _turnsSinceClose,
     roundNumber: _roundNumber,
-    startPlayerIndex: _startPlayerIndex,
+    turnsPlayed: _turnsPlayed,
+    startPlayerSetByHand: _startPlayerSetByHand,
   );
 
   void _restore(_Snapshot s) {
@@ -294,7 +358,8 @@ class MatchState extends ChangeNotifier {
     _roundCloserIndex = s.roundCloserIndex;
     _turnsSinceClose = s.turnsSinceClose;
     _roundNumber = s.roundNumber;
-    _startPlayerIndex = s.startPlayerIndex;
+    _turnsPlayed = s.turnsPlayed;
+    _startPlayerSetByHand = s.startPlayerSetByHand;
   }
 
   // ------------------------------------------------------- serialization
@@ -310,7 +375,8 @@ class MatchState extends ChangeNotifier {
     'roundCloserIndex': _roundCloserIndex,
     'turnsSinceClose': _turnsSinceClose,
     'roundNumber': _roundNumber,
-    'startPlayerIndex': _startPlayerIndex,
+    'turnsPlayed': _turnsPlayed,
+    'startPlayerSetByHand': _startPlayerSetByHand,
   };
 
   factory MatchState.fromJson(Map<String, Object?> json) {
@@ -332,8 +398,22 @@ class MatchState extends ChangeNotifier {
     state._roundCloserIndex = json['roundCloserIndex'] as int?;
     state._turnsSinceClose = json['turnsSinceClose'] as int? ?? 0;
     state._roundNumber = json['roundNumber'] as int? ?? 1;
-    state._startPlayerIndex = json['startPlayerIndex'] as int? ?? 0;
+    // A match saved before the deal was modelled carries no turn count, so
+    // read it off the grids instead: more than the opening cards face up
+    // anywhere means play has started.
+    state._turnsPlayed =
+        json['turnsPlayed'] as int? ?? (state._looksLikeADeal ? 0 : 1);
+    state._startPlayerSetByHand = json['startPlayerSetByHand'] as bool? ?? false;
     return state;
+  }
+
+  /// Whether every grid is still within its opening two face-up cards.
+  bool get _looksLikeADeal {
+    for (var p = 0; p < playerCount; p++) {
+      final faceUp = _grids[p].where((cell) => cell is! HiddenGridCell).length;
+      if (faceUp > kInitialFaceUpCells) return false;
+    }
+    return true;
   }
 
   static Object? _cellToJson(GridCell cell) => switch (cell) {
@@ -361,7 +441,8 @@ class _Snapshot {
   final int? roundCloserIndex;
   final int turnsSinceClose;
   final int roundNumber;
-  final int startPlayerIndex;
+  final int turnsPlayed;
+  final bool startPlayerSetByHand;
 
   const _Snapshot({
     required this.grids,
@@ -371,6 +452,7 @@ class _Snapshot {
     required this.roundCloserIndex,
     required this.turnsSinceClose,
     required this.roundNumber,
-    required this.startPlayerIndex,
+    required this.turnsPlayed,
+    required this.startPlayerSetByHand,
   });
 }

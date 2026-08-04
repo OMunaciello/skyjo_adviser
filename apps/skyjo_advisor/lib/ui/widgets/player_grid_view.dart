@@ -13,7 +13,7 @@ class PlayerGridView extends StatelessWidget {
     super.key,
     required this.grid,
     this.cellExtent = 56,
-    this.highlightedCell,
+    this.highlightedCells = const {},
     this.isCellEnabled,
     this.onTapCell,
     this.onLongPressCell,
@@ -24,8 +24,9 @@ class PlayerGridView extends StatelessWidget {
   /// Width of one cell in logical pixels; height is derived from it.
   final double cellExtent;
 
-  /// Cell drawn with the recommendation outline, if any.
-  final int? highlightedCell;
+  /// Cells drawn with the recommendation outline. Usually one, but the deal
+  /// recommends a pair.
+  final Set<int> highlightedCells;
 
   /// Which cells may be tapped right now. Cells that fail this are dimmed
   /// so an armed turn shape visibly narrows the target choices.
@@ -54,7 +55,7 @@ class PlayerGridView extends StatelessWidget {
   Widget _buildCell(BuildContext context, int index) {
     final cell = grid.cells[index];
     final enabled = isCellEnabled?.call(index) ?? true;
-    final highlighted = index == highlightedCell;
+    final highlighted = highlightedCells.contains(index);
     final gap = cellExtent * 0.06;
 
     final (background, foreground, label) = switch (cell) {

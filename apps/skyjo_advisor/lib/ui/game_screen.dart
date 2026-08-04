@@ -98,15 +98,26 @@ class _GameScreenState extends State<GameScreen> {
     _syncAdvice();
   }
 
-  /// Advice only means anything on the user's own turn, so the engine is
-  /// left idle the rest of the time rather than burning battery on a
-  /// recommendation nobody can act on.
+  /// Points the engine at whichever question the user can actually act on,
+  /// and leaves it idle when that is none of them rather than burning
+  /// battery on a recommendation nobody can use.
+  ///
+  /// During the deal that question is which two cards to turn face up; after
+  /// it, on the user's own turn, it is what to play.
   void _syncAdvice() {
-    final canAdvise =
-        _match.isMyTurn &&
-        !_match.isRoundOver &&
-        _match.consistencyError == null;
-    if (canAdvise) {
+    if (_match.consistencyError != null) {
+      _decisions.clear();
+      return;
+    }
+    if (_match.awaitingMyOpeningFlips) {
+      // Asked from the user's own seat: during the deal nobody is on turn,
+      // and the starting player isn't known until the last card is entered.
+      _decisions.requestOpeningFlip(
+        _match.publicStateFor(MatchState.myIndex),
+      );
+      return;
+    }
+    if (_match.isMyTurn && !_match.isRoundOver) {
       _decisions.request(_match.publicState);
     } else {
       _decisions.clear();
@@ -247,12 +258,29 @@ class _GameScreenState extends State<GameScreen> {
     return entry.isLegalTarget(grid, cellIndex);
   }
 
-  /// The cell the recommendation points at, highlighted on the user's grid.
-  int? get _recommendedCell {
-    if (!_match.isMyTurn || _entry != null) return null;
+  /// The cells the recommendation points at, outlined on the user's grid.
+  ///
+  /// A move picks out one cell; the deal recommends a pair of them.
+  Set<int> get _recommendedCells {
+    if (_entry != null) return const {};
+
+    final opening = _decisions.openingFlip;
+    if (opening != null) {
+      if (!_match.awaitingMyOpeningFlips) return const {};
+      // Between entering the first card and the search catching up, the
+      // recommendation still names it. Outline only what is still face-down.
+      final grid = _match.gridOf(MatchState.myIndex);
+      return {
+        for (final cell in opening.bestFlip.cellIndices)
+          if (grid.cells[cell] is HiddenGridCell) cell,
+      };
+    }
+
+    if (!_match.isMyTurn) return const {};
     final decision = _decisions.decision;
-    if (decision == null) return null;
-    return actionTargetCell(decision.bestAction);
+    if (decision == null) return const {};
+    final cell = actionTargetCell(decision.bestAction);
+    return cell == null ? const {} : {cell};
   }
 
   // -------------------------------------------------------------- keyboard
@@ -491,6 +519,16 @@ class _GameScreenState extends State<GameScreen> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 16),
       children: [
+        if (_match.isOpeningPhase)
+          Container(
+            width: double.infinity,
+            color: theme.colorScheme.primaryContainer,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              _dealBannerText,
+              style: TextStyle(color: theme.colorScheme.onPrimaryContainer),
+            ),
+          ),
         if (lap != null)
           Container(
             width: double.infinity,
@@ -541,7 +579,7 @@ class _GameScreenState extends State<GameScreen> {
                   PlayerGridView(
                     grid: _match.gridOf(MatchState.myIndex),
                     cellExtent: isWide ? 62 : 54,
-                    highlightedCell: _recommendedCell,
+                    highlightedCells: _recommendedCells,
                     isCellEnabled: (cell) =>
                         _cellEnabled(MatchState.myIndex, cell),
                     onTapCell: (cell) =>
@@ -568,6 +606,30 @@ class _GameScreenState extends State<GameScreen> {
       ],
     );
   }
+
+  /// What the deal banner asks for next: the user's own cards first, then
+  /// everyone else's, then who that makes the starting player.
+  String get _dealBannerText {
+    if (_match.awaitingMyOpeningFlips) {
+      final owed = _match.openingFlipsRemainingFor(MatchState.myIndex);
+      return 'The deal — turn $owed of your cards face up, then tap them to '
+          'enter what they are.';
+    }
+    final pending = [
+      for (var p = 0; p < _match.playerCount; p++)
+        if (p != MatchState.myIndex && _match.openingFlipsRemainingFor(p) > 0)
+          _match.seats[p].name,
+    ];
+    return 'The deal — enter the two cards turned up by '
+        '${_joinNames(pending)}. Highest total starts, and the engine counts '
+        'those cards either way.';
+  }
+
+  static String _joinNames(List<String> names) => switch (names.length) {
+    0 => 'everyone else',
+    1 => names.single,
+    _ => '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}',
+  };
 
   Widget _buildPiles(BuildContext context) {
     final theme = Theme.of(context);
@@ -685,7 +747,16 @@ class _GameScreenState extends State<GameScreen> {
     final hasDiscard = _match.discardTop != null;
     final children = <Widget>[];
 
-    if (_match.isRoundOver) {
+    if (_match.awaitingMyOpeningFlips) {
+      // No move is legal until the opening cards are up, so the bar offers
+      // none — only the escape hatch, for a game joined already in progress.
+      children.add(
+        Text(
+          'Tap each card you turned over to enter its value.',
+          style: theme.textTheme.bodyMedium,
+        ),
+      );
+    } else if (_match.isRoundOver) {
       children.add(
         FilledButton.icon(
           onPressed: () {
@@ -768,7 +839,11 @@ class _GameScreenState extends State<GameScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            _match.isMyTurn ? 'YOUR MOVE' : 'LOG THEIR TURN',
+            switch (_match) {
+              final m when m.awaitingMyOpeningFlips => 'THE DEAL',
+              final m when m.isMyTurn => 'YOUR MOVE',
+              _ => 'LOG THEIR TURN',
+            },
             style: theme.textTheme.labelSmall?.copyWith(
               letterSpacing: 1.2,
               color: theme.colorScheme.onSurfaceVariant,

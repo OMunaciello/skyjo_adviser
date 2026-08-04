@@ -54,6 +54,10 @@ class AdvicePanel extends StatelessWidget {
       );
     }
 
+    if (match.awaitingMyOpeningFlips) {
+      return _buildOpeningAdvice(theme);
+    }
+
     if (match.isRoundOver) {
       return _message(
         theme,
@@ -85,27 +89,82 @@ class AdvicePanel extends StatelessWidget {
     }
 
     final decision = service.decision;
-    if (decision == null) {
-      return Row(
-        children: [
-          const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-          const SizedBox(width: 12),
-          Text('Thinking…', style: theme.textTheme.titleMedium),
-        ],
+    if (decision == null) return _thinking(theme);
+
+    final best = decision.best;
+    return _advice(
+      theme,
+      headline: describeAction(
+        best.action,
+        discardTop: match.discardTop,
+        drawnCard: match.drawnCard,
+      ),
+      detail:
+          'vs. best opponent '
+          '${_signed(best.expectedScoreDifferential)}  ·  '
+          'own ${best.expectedOwnScore.toStringAsFixed(1)}  ·  '
+          'n=${best.samples}',
+    );
+  }
+
+  /// The deal face: which cards to turn over, before anyone has moved.
+  ///
+  /// Reports how close the candidates were, which for this decision is not a
+  /// footnote. Every face-down cell holds the same distribution, so the only
+  /// thing separating two openings is which columns they land in — an effect
+  /// small enough that the search usually cannot resolve it, and saying so
+  /// is more useful than dressing a coin flip up as a recommendation.
+  Widget _buildOpeningAdvice(ThemeData theme) {
+    final error = service.error;
+    if (error != null) {
+      return _message(
+        theme,
+        title: 'Could not work out a flip',
+        detail: error,
+        tone: theme.colorScheme.error,
+        icon: Icons.error_outline,
       );
     }
 
-    final best = decision.best;
-    final headline = describeAction(
-      best.action,
-      discardTop: match.discardTop,
-      drawnCard: match.drawnCard,
-    );
+    final advice = service.openingFlip;
+    if (advice == null) return _thinking(theme);
 
+    final best = advice.best;
+    final startPercent = (best.startProbability * 100).round();
+    return _advice(
+      theme,
+      headline: describeOpeningFlip(best.flip),
+      detail: [
+        openingFlipRationale(best.flip, match.gridOf(MatchState.myIndex)),
+        'you start $startPercent%',
+        if (advice.isConclusive)
+          'ahead by ${advice.margin!.toStringAsFixed(1)}'
+        else
+          'the alternatives are within noise',
+        'n=${best.samples}',
+      ].join('  ·  '),
+    );
+  }
+
+  Widget _thinking(ThemeData theme) => Row(
+    children: [
+      const SizedBox(
+        width: 16,
+        height: 16,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      ),
+      const SizedBox(width: 12),
+      Text('Thinking…', style: theme.textTheme.titleMedium),
+    ],
+  );
+
+  /// The recommendation itself: a headline to act on, and the numbers
+  /// behind it. Dimmed while the search is catching up with the table.
+  Widget _advice(
+    ThemeData theme, {
+    required String headline,
+    required String detail,
+  }) {
     return Opacity(
       opacity: service.isStale || service.isBusy ? 0.55 : 1,
       child: Column(
@@ -141,10 +200,7 @@ class AdvicePanel extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           Text(
-            'vs. best opponent '
-            '${_signed(best.expectedScoreDifferential)}  ·  '
-            'own ${best.expectedOwnScore.toStringAsFixed(1)}  ·  '
-            'n=${best.samples}',
+            detail,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),

@@ -30,6 +30,33 @@ String describeAction(
     'Throw the ${_card(drawnCard)} away → flip ${cellLabel(cellIndex)}',
 };
 
+/// A table-side phrasing of an opening flip, e.g. "Turn up R1C1 and R2C1".
+String describeOpeningFlip(OpeningFlip flip) =>
+    'Turn up ${flip.cellIndices.map(cellLabel).join(' and ')}';
+
+/// Why those cells and not others, in the only terms the choice turns on.
+///
+/// Before anything is face-up, one face-down cell is worth exactly as much
+/// as any other — the values are dealt, not chosen. All that separates two
+/// openings is which columns they land in, since a column is the only thing
+/// the rules join three cards by.
+String openingFlipRationale(OpeningFlip flip, PlayerGrid grid) {
+  if (flip.cellIndices.length > 1) {
+    return flip.isSingleColumn
+        ? 'both in one column'
+        : 'in two different columns';
+  }
+
+  final column = flip.columns.single;
+  for (final index in columnCellIndices(column)) {
+    final cell = grid.cells[index];
+    if (cell is RevealedGridCell) {
+      return 'alongside your ${cell.value}';
+    }
+  }
+  return 'in a column of its own';
+}
+
 /// The action in two words, for tight spaces.
 String describeActionShort(AdvisorAction action) => switch (action) {
   DrawFromDeck() => 'Draw',
